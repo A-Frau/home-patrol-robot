@@ -52,10 +52,12 @@ class PinPlanTest(unittest.TestCase):
     def test_no_pin_conflicts(self):
         motor_pins = list(config.LEFT_MOTOR.values()) + list(config.RIGHT_MOTOR.values())
         sensor_pins = [p for s in config.ULTRASONIC_SENSORS.values() for p in (s["trigger"], s["echo"])]
-        used = motor_pins + sensor_pins
+        bus_pins = list(config.I2C_PINS.values()) + list(config.I2S_PINS.values())
+        encoder_pins = [p for e in config.ENCODER_PINS.values() for p in e.values()]
+        used = motor_pins + sensor_pins + bus_pins + encoder_pins
         self.assertEqual(len(used), len(set(used)), "a pin is used twice")
-        forbidden = {2, 3, 18, 19, 21}  # I2C + I2S amp
-        self.assertFalse(forbidden & set(used))
+        self.assertEqual(set(config.I2C_PINS.values()), {2, 3})
+        self.assertEqual(set(config.I2S_PINS.values()), {18, 19, 21})
         self.assertEqual(set(config.ULTRASONIC_SENSORS), {"front", "front_left", "front_right", "rear"})
 
 

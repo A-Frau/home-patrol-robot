@@ -59,6 +59,14 @@ WATCHDOG_TIMEOUT_S = 1.0
 #   22/25, 5/6, 12/13, 26/16  ultrasonic trigger/echo (below)
 #   7, 8, 9, 10   reserved for the 2 wheel encoders in phase 3 (SPI is not used)
 #   4, 11         spare
+# docs/wiring.md is generated from this file: python -m tools.gen_wiring
+
+# Bus pins fixed by the Pi hardware (listed here for the wiring doc and the pin test)
+I2C_PINS = {"SDA": 2, "SCL": 3}                    # MPU-6050 (address 0x68, AD0 to GND)
+I2S_PINS = {"BCLK": 18, "LRCLK": 19, "DIN": 21}    # MAX98357A amp
+# Hall encoders on the 2 rear motors (phase 3, not read by the code yet). Encoder VCC
+# to 3.3 V so the A/B outputs stay 3.3 V safe.
+ENCODER_PINS = {"left": {"A": 7, "B": 8}, "right": {"A": 9, "B": 10}}
 
 # --- Ultrasonic sensors HC-SR04 (Hindernissensoren) ---
 # 5 V supply. Echo goes through a 1k/2k voltage divider (5 V -> 3.3 V) before the Pi pin.
