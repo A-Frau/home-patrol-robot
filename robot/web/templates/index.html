@@ -56,7 +56,7 @@
   function send(direction) {
     return fetch("/api/drive", {
       method: "POST",
-      // "web" = a human: a stop from here pauses the agent (human override)
+      // "web" = a human: any command from here pauses the agent (human override)
       headers: { "Content-Type": "application/json", "X-Robot-Source": "web" },
       body: JSON.stringify({ direction }),
     }).catch(() => {});

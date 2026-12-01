@@ -92,9 +92,10 @@ SENSOR_FAIL_SAFE = True
 # Safety: reverse (backward) is blocked when the rear distance is below this
 REAR_STOP_CM = 25.0
 
-# Human override: a "stop" from the drive page (header X-Robot-Source: web) blocks drive
-# commands from the agent (X-Robot-Source: agent) for this long. Every web stop restarts
-# the hold; after it, the agent may drive again. Requests without the header count as agent.
+# Human override: any drive command or stop from the drive page (header X-Robot-Source: web)
+# blocks drive commands from the agent (X-Robot-Source: agent) for this long after the
+# person's LAST command (each web command restarts the hold, so holding a drive button keeps
+# the agent out). Then the agent may drive again. Requests without the header count as agent.
 OVERRIDE_HOLD_S = 5.0
 
 # --- Camera ---

@@ -18,8 +18,9 @@ Motors safety layer applies to every command:
   robot's watchdog stops the motors. If one heartbeat took longer than the watchdog
   timeout (the robot may have stopped in between), the drive ends instead of restarting.
 - stop() always works, also while a drive() call is running
-- human override: a stop on the drive page makes the web app refuse agent drive commands
-  (HTTP 409 "human override") for OVERRIDE_HOLD_S; drive() then ends at once
+- human override: while a person uses the drive page (and OVERRIDE_HOLD_S after their last
+  command) the web app refuses agent drive commands
+  (HTTP 409 "human override"); drive() then ends at once
 Every tool call is logged as one JSON line (timestamp, tool, arguments, result) to
 config.AGENT_LOG_FILE, and to stderr. Never print to stdout: stdio is the MCP channel.
 """
@@ -151,7 +152,7 @@ class Robot:
                         # Same call as the drive page: the safety layer may refuse it
                         reply = await self.api.post_json("/api/drive", {"direction": direction})
                     except RobotHTTPError as exc:
-                        if exc.status == 409:          # a human pressed stop on the drive page
+                        if exc.status == 409:          # a person is using the drive page
                             stopped_by = str(exc.detail)
                             break
                         if last_ok is None:
@@ -296,7 +297,7 @@ def create_server(robot):
         """Drive for duration_s seconds (max 2), then stop. left/right turn on the spot.
 
         Returns completed=false and stopped_by if the robot was stopped early: "rear obstacle"
-        (reversing towards something), "human override" (a person pressed stop on the drive
+        (reversing towards something), "human override" (a person is using the drive
         page: wait and ask before driving again) or "stop tool".
         """
         args = {"direction": direction, "duration_s": duration_s}

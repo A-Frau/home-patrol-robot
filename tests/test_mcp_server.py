@@ -476,21 +476,58 @@ class McpAgainstRealWebAppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="agent")
 
-    def test_web_command_after_hold_clears_latch(self):
+    def test_every_web_command_refreshes_the_hold(self):
         from robot.web.app import HumanOverride
 
         config.OVERRIDE_HOLD_S = 0.2
         o = HumanOverride()
-        o.note("web", "stop")
+        self.assertFalse(o.active())
+        o.note("agent", "forward")           # agent commands never start a hold
+        self.assertFalse(o.active())
+        o.note("web", "forward")             # a web drive command starts it (no stop needed)
         self.assertTrue(o.blocks("agent", "forward"))
         self.assertFalse(o.blocks("agent", "stop"))
         self.assertFalse(o.blocks("web", "forward"))
-        o.note("web", "forward")             # during the hold: latch stays
+        # a person keeps driving for longer than the hold: the agent stays out the whole time
+        for _ in range(5):
+            time.sleep(0.1)
+            o.note("web", "left")
+            self.assertTrue(o.blocks("agent", "forward"))
+        # the hold counts from the LAST web command
+        time.sleep(0.15)
         self.assertTrue(o.active())
-        time.sleep(0.25)
+        time.sleep(0.1)
         self.assertFalse(o.blocks("agent", "forward"))
-        o.note("web", "left")                # after the hold: latch cleared
-        self.assertIsNone(o._since)
+
+    async def test_human_holding_a_drive_button_keeps_agent_out(self):
+        # The page repeats the drive command every 300 ms while a button is held, no stop
+        config.OVERRIDE_HOLD_S = 0.5
+        motors = self.webapp.hw["motors"]
+        holding = True
+
+        async def phone():
+            while holding:
+                await self.ahttp("POST", "/api/drive", {"direction": "left"}, source="web")
+                await asyncio.sleep(0.3)
+
+        task = asyncio.create_task(phone())
+        try:
+            await asyncio.sleep(1.0)         # longer than the hold
+            async with Client(self.server) as client:
+                data = as_dict(await client.call_tool("drive", {"direction": "forward", "duration_s": 1.0}))
+            self.assertEqual(data["stopped_by"], "human override")
+            self.assertLess(data["driven_s"], 0.2)
+            _, st = await self.ahttp("GET", "/api/status")
+            self.assertTrue(st["override"]["active"])
+        finally:
+            holding = False
+            await task
+        await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="web")   # button released
+        self.assertFalse(motors.moving)
+        await asyncio.sleep(0.6)
+        async with Client(self.server) as client:
+            data = as_dict(await client.call_tool("drive", {"direction": "forward", "duration_s": 0.3}))
+        self.assertTrue(data["completed"], data)
 
 
 if __name__ == "__main__":

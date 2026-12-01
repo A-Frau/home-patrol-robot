@@ -29,26 +29,22 @@ hw = {}
 
 
 class HumanOverride:
-    """A stop from the drive page (source "web") locks the agent out for OVERRIDE_HOLD_S.
+    """Any drive command from the drive page (source "web") locks the agent out.
 
-    Web commands are never blocked. Each web stop restarts the hold. The first web command
-    after the hold clears the latch; the agent is allowed again once the hold has passed.
-    Agent stops are always allowed.
+    Every web command (drive or stop) restarts the hold, so the agent stays out while a
+    person drives and for OVERRIDE_HOLD_S after their last command. Web commands are never
+    blocked, agent stops are always allowed.
     """
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._since = None           # monotonic time of the latching web stop
+        self._since = None           # monotonic time of the last web command
 
     def note(self, source, direction):
         if source != "web":
             return
         with self._lock:
-            now = time.monotonic()
-            if direction == "stop":
-                self._since = now
-            elif self._since is not None and now - self._since >= config.OVERRIDE_HOLD_S:
-                self._since = None
+            self._since = time.monotonic()
 
     def remaining_s(self):
         with self._lock:

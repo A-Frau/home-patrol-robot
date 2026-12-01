@@ -53,21 +53,19 @@ The person on the drive page always wins. Every `/api/drive` request names its s
 the header `X-Robot-Source`: the drive page sends `web`, the MCP server sends `agent`.
 Requests without the header count as `agent`.
 
-- A `stop` from `web` starts a hold of `OVERRIDE_HOLD_S` (5 s, in `config.py`). Every
-  further web stop restarts it (the page sends `stop` each time a button is released).
+- Every command from `web` (drive or stop) starts a hold of `OVERRIDE_HOLD_S` (5 s, in
+  `config.py`) and restarts it if one is running. The page repeats the drive command every
+  300 ms while a button is held, so the agent stays out the whole time a person drives,
+  and for 5 s after their last command (usually the `stop` when the button is released).
 - During the hold, drive commands from `agent` are refused with HTTP 409
   `{"detail": "human override"}`. Agent `stop` is always allowed, web commands are never
   blocked.
 - The MCP `drive()` ends at once: `completed: false`, `stopped_by: "human override"`, in
   the result and in the log. A new `drive()` during the hold ends the same way without
   moving the robot.
-- After the hold the agent may drive again; the next web command clears the latch.
+- 5 s after the person's last command the agent may drive again.
 - `/api/status` shows `"override": {"active": true, "remaining_s": 3.2, "hold_s": 5.0}`,
   and the drive page shows "agent paused N s".
-
-Note: while a person holds a drive button for longer than 5 s without releasing, the hold
-from their last stop can run out. The agent is then allowed again and both send commands;
-release the button (= stop) to lock it out again.
 
 ## Setup
 
@@ -160,5 +158,6 @@ obstacle block (before and during a reverse), `stop` during `drive`, cancelled c
 heartbeat timing, slow connection, robot unreachable, human override (409), the `agent`
 header, photo, and the log. End-to-end tests run the real web app (mock pins) in the
 background: driving through the MCP tools, a phone stop during an agent drive (agent
-locked out for the hold, allowed again after it), and the override rules on the API.
+locked out for the hold, allowed again after it), a person holding a drive button longer
+than the hold (agent stays out), and the override rules on the API.
 Skipped if `mcp` is not installed.
