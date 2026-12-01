@@ -1,19 +1,25 @@
 """MCP server: robot tools for an LLM agent (phase 5).
 
-Run on the Pi:      python3 -m agent.mcp_server
-Run on a laptop:    ROBOT_MOCK=1 python3 -m agent.mcp_server
-Transport: stdio (the MCP client starts this process, e.g. over SSH). See docs/agent.md.
+The server is a client of the robot's web app (robot/web/app.py) and talks to it over its
+HTTP API at config.ROBOT_URL (ROBOT_URL in .env). The web app stays the only process that
+owns the GPIO pins, so the phone page and the agent can run at the same time, and the
+MCP server can run anywhere on the LAN (laptop, home server pve1, or the Pi itself).
 
-Safety: the tools only use the public robot classes, the same layer as the web app:
-- every move goes through Motors.drive(), so the rear obstacle block applies on each call
-- drive() is limited to config.AGENT_MAX_DRIVE_S per call and stops by itself afterwards
+Run:                python3 -m agent.mcp_server          (web app must be running)
+Laptop, no robot:   ROBOT_MOCK=1 python3 -m robot.web.app, then the line above
+Transport: stdio (the MCP client starts this process). See docs/agent.md.
+
+Safety: the tools only call the same endpoints as the drive page, so the web app's
+Motors safety layer applies to every command:
+- every move is a POST /api/drive: the rear obstacle block is checked on each one
+- drive() is limited to config.AGENT_MAX_DRIVE_S per call and sends "stop" afterwards
 - while driving, the command is re-sent every AGENT_HEARTBEAT_S (well below the watchdog
-  timeout): if this process hangs or dies, the Motors watchdog stops the robot
+  timeout). If this process, the network or the web app hangs, the commands stop and the
+  robot's watchdog stops the motors. If one heartbeat took longer than the watchdog
+  timeout (the robot may have stopped in between), the drive ends instead of restarting.
 - stop() always works, also while a drive() call is running
 Every tool call is logged as one JSON line (timestamp, tool, arguments, result) to
 config.AGENT_LOG_FILE, and to stderr. Never print to stdout: stdio is the MCP channel.
-
-Only one process can own the GPIO pins: do not run this and the web app at the same time.
 """
 
 import asyncio
@@ -21,6 +27,8 @@ import json
 import logging
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -29,14 +37,61 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from robot import config
-from robot.motors import Motors
-from robot.sensors import Sensors
 
 log = logging.getLogger("agent.tools")
 
-MOCK_PHOTO = Path(__file__).with_name("mock_photo.jpg")
 MOVE_DIRECTIONS = Literal["forward", "backward", "left", "right"]
 LOOK_DIRECTIONS = Literal["left", "right", "up", "down"]
+
+
+class RobotUnreachable(Exception):
+    """No answer from the web app (down, wrong ROBOT_URL, network, timeout)."""
+
+
+class RobotHTTPError(Exception):
+    """The web app answered with an error status (e.g. 501: no pan/tilt)."""
+
+    def __init__(self, status, detail):
+        super().__init__(f"HTTP {status}: {detail}")
+        self.status = status
+        self.detail = detail
+
+
+class RobotAPI:
+    """Small client for the web app's HTTP API (stdlib only, no extra package on the Pi)."""
+
+    def __init__(self, base_url=None, timeout_s=None):
+        self.base_url = (base_url or config.ROBOT_URL).rstrip("/")
+        self.timeout_s = timeout_s or config.AGENT_HTTP_TIMEOUT_S
+
+    async def get(self, path):
+        return await asyncio.to_thread(self._request, "GET", path, None)
+
+    async def post(self, path, body):
+        return await asyncio.to_thread(self._request, "POST", path, body)
+
+    async def get_json(self, path):
+        return json.loads((await self.get(path))[1])
+
+    async def post_json(self, path, body):
+        return json.loads((await self.post(path, body))[1])
+
+    def _request(self, method, path, body):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base_url + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                return dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read()).get("detail", exc.reason)
+            except Exception:
+                detail = exc.reason
+            raise RobotHTTPError(exc.code, detail) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise RobotUnreachable(f"robot not reachable at {self.base_url}: {reason}") from None
 
 
 class ToolLog:
@@ -62,17 +117,12 @@ class ToolLog:
 
 
 class Robot:
-    """The hardware behind the tools. Pass your own parts in tests."""
+    """The tool logic, on top of the web app's HTTP API. Pass your own api in tests."""
 
-    def __init__(self, motors=None, sensors=None, camera=None, log_file=None):
+    def __init__(self, api=None, log_file=None):
         if config.AGENT_HEARTBEAT_S >= config.WATCHDOG_TIMEOUT_S / 2:
             raise ValueError("AGENT_HEARTBEAT_S must be well below WATCHDOG_TIMEOUT_S")
-        if motors is None:
-            sensors = Sensors() if (sensors is None and config.SENSORS_ENABLED) else sensors
-            motors = Motors(sensors=sensors)
-        self.motors = motors
-        self.sensors = sensors
-        self.camera = camera if camera is not None else _make_camera()
+        self.api = api or RobotAPI()
         self.tool_log = ToolLog(log_file or config.AGENT_LOG_FILE)
         self._drive_lock = asyncio.Lock()
         self._stop_requested = False
@@ -86,119 +136,122 @@ class Robot:
         async with self._drive_lock:
             self._stop_requested = False
             start = time.monotonic()
+            last_ok = None             # when the last accepted command came back
             stopped_by = None
+            error = None
             try:
                 while True:
                     if self._stop_requested:
                         stopped_by = "stop tool"
                         break
-                    # Same call as the web page: the safety layer may refuse it
-                    if not self.motors.drive(direction):
-                        stopped_by = self.motors.blocked or "refused"
+                    try:
+                        # Same call as the drive page: the safety layer may refuse it
+                        reply = await self.api.post_json("/api/drive", {"direction": direction})
+                    except (RobotUnreachable, RobotHTTPError) as exc:
+                        if last_ok is None:
+                            raise ToolError(str(exc)) from None
+                        stopped_by, error = "connection error", str(exc)
                         break
-                    remaining = duration_s - (time.monotonic() - start)
+                    now = time.monotonic()
+                    if last_ok is not None and now - last_ok > config.WATCHDOG_TIMEOUT_S:
+                        # the watchdog may have stopped the robot in between: do not restart
+                        stopped_by = "watchdog (connection too slow)"
+                        break
+                    if not reply.get("ok"):
+                        stopped_by = reply.get("blocked") or "refused"
+                        break
+                    last_ok = now
+                    remaining = duration_s - (now - start)
                     if remaining <= 0:
                         break
                     await asyncio.sleep(min(config.AGENT_HEARTBEAT_S, remaining))
-                    if self._stop_requested:
-                        stopped_by = "stop tool"
-                        break
-                    if not self.motors.moving:      # the watchdog thread stopped it
-                        stopped_by = self.motors.blocked or "watchdog"
-                        break
             finally:
-                self.motors.stop()                  # also on errors and cancelled calls
+                # also on errors and cancelled calls; if this fails, the watchdog stops it
+                stop_confirmed = await self._send_stop()
             result = {
                 "direction": direction,
                 "requested_s": duration_s,
                 "driven_s": round(time.monotonic() - start, 2),
                 "completed": stopped_by is None,
                 "stopped_by": stopped_by,
+                "stop_confirmed": stop_confirmed,
             }
+            if error:
+                result["error"] = error
+            if not stop_confirmed:
+                result["note"] = f"stop not confirmed: the robot's watchdog stops it within {config.WATCHDOG_TIMEOUT_S} s"
             self.last_drive = result
             return result
 
-    def stop(self):
+    async def stop(self):
         self._stop_requested = True
-        self.motors.stop()
-        return {"stopped": True, "moving": self.motors.moving}
-
-    def look(self, direction):
-        pan_tilt = getattr(self.camera, "pan_tilt", None)
-        if pan_tilt is None:
-            if config.MOCK_HARDWARE:
-                return {"ok": True, "direction": direction, "mock": True, "note": "mock mode: no camera moved"}
-            raise ToolError("This camera has no pan/tilt (only the Tapo C210 can look around)")
         try:
-            self.camera.look(direction)
-        except Exception as exc:
-            raise ToolError(f"Pan/tilt failed: {exc}") from exc
+            reply = await self.api.post_json("/api/drive", {"direction": "stop"})
+        except (RobotUnreachable, RobotHTTPError) as exc:
+            raise ToolError(f"{exc}. Without drive commands the robot's watchdog stops it within "
+                            f"{config.WATCHDOG_TIMEOUT_S} s.") from None
+        return {"stopped": bool(reply.get("ok")), "drive_interrupted": True}
+
+    async def look(self, direction):
+        try:
+            await self.api.post_json("/api/look", {"direction": direction})
+        except RobotHTTPError as exc:
+            raise ToolError(str(exc.detail)) from None
+        except RobotUnreachable as exc:
+            raise ToolError(str(exc)) from None
         return {"ok": True, "direction": direction}
 
-    def take_photo(self):
-        jpeg, mock = self._grab_jpeg()
+    async def take_photo(self):
+        try:
+            headers, jpeg = await self.api.get("/api/photo")
+        except (RobotUnreachable, RobotHTTPError) as exc:
+            raise ToolError(str(getattr(exc, "detail", exc))) from None
+        mock = {k.lower(): v for k, v in headers.items()}.get("x-mock-photo") == "1"
         photo_dir = Path(config.PHOTO_DIR)
         photo_dir.mkdir(parents=True, exist_ok=True)
         path = photo_dir / (datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3] + ".jpg")
         path.write_bytes(jpeg)
-        info = {"path": str(path), "bytes": len(jpeg), "camera": config.CAMERA_SOURCE, "mock": mock}
+        info = {"path": str(path), "bytes": len(jpeg), "mock": mock}
         if mock:
             info["note"] = "mock mode: placeholder image, not a real photo"
         return info, jpeg
 
-    def read_sensors(self):
-        if self.sensors is None:
+    async def read_sensors(self):
+        status = await self._status()
+        if not status.get("sensors_enabled"):
             return {"sensors_enabled": False, "distances_cm": None, "rear_clear": None,
                     "note": "sensors disabled (SENSORS_ENABLED=false): no obstacle data, reverse not blocked"}
         return {
             "sensors_enabled": True,
-            "distances_cm": self.sensors.distances(),
-            "rear_clear": self.sensors.is_clear("rear", config.REAR_STOP_CM),
-            "rear_stop_cm": config.REAR_STOP_CM,
+            "distances_cm": status.get("distances_cm"),
+            "rear_clear": status.get("rear_clear"),
+            "rear_stop_cm": status.get("rear_stop_cm"),
             "note": "None = no valid reading (counts as blocked)",
         }
 
-    def get_status(self):
-        return {
-            "moving": self.motors.moving,
-            "blocked": self.motors.blocked,
+    async def get_status(self):
+        status = await self._status()
+        status.update({
             "last_drive": self.last_drive,
-            "distances_cm": self.sensors.distances() if self.sensors else None,
-            "camera": bool(getattr(self.camera, "available", False)),
-            "camera_source": config.CAMERA_SOURCE,
-            "pan_tilt": getattr(self.camera, "pan_tilt", None) is not None,
             "max_drive_s": config.AGENT_MAX_DRIVE_S,
-            "watchdog_timeout_s": config.WATCHDOG_TIMEOUT_S,
-            "mock": config.MOCK_HARDWARE,
-        }
-
-    def close(self):
-        self.motors.close()
-        if self.sensors:
-            self.sensors.close()
-        if self.camera is not None and hasattr(self.camera, "close"):
-            self.camera.close()
+            "robot_url": self.api.base_url,
+        })
+        return status
 
     # --- internal ---
 
-    def _grab_jpeg(self):
-        camera = self.camera
-        if camera is not None and getattr(camera, "available", False):
-            for frame in camera.frames():       # latest stream frame (JPEG)
-                return frame, False
-        if config.MOCK_HARDWARE:
-            return MOCK_PHOTO.read_bytes(), True
-        raise ToolError("Camera not available")
+    async def _status(self):
+        try:
+            return await self.api.get_json("/api/status")
+        except (RobotUnreachable, RobotHTTPError) as exc:
+            raise ToolError(str(exc)) from None
 
-
-def _make_camera():
-    if config.CAMERA_SOURCE == "tapo":
-        from robot.tapo import TapoCamera
-
-        return TapoCamera()
-    from robot.camera import Camera
-
-    return Camera()
+    async def _send_stop(self):
+        try:
+            reply = await self.api.post_json("/api/drive", {"direction": "stop"})
+            return bool(reply.get("ok"))
+        except Exception:
+            return False
 
 
 def create_server(robot):
@@ -216,9 +269,7 @@ def create_server(robot):
     async def logged(tool, args, func):
         started = time.monotonic()
         try:
-            result = func()
-            if asyncio.iscoroutine(result):
-                result = await result
+            result = await func()
         except ToolError as exc:
             robot.tool_log.write(tool, args, False, str(exc), started)
             raise
@@ -251,7 +302,7 @@ def create_server(robot):
 
     @server.tool(structured_output=False)
     async def take_photo() -> list:
-        """Take a photo with the robot camera. Saved on the robot with a timestamp, and returned."""
+        """Take a photo with the robot camera. Saved with a timestamp, and returned."""
         info, jpeg = await logged("take_photo", {}, robot.take_photo)
         return [info, Image(data=jpeg, format="jpeg")]
 
@@ -270,11 +321,8 @@ def create_server(robot):
 
 def main():
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    robot = Robot()
-    try:
-        create_server(robot).run()          # stdio
-    finally:
-        robot.close()
+    log.info("robot web app at %s", config.ROBOT_URL)
+    create_server(Robot()).run()          # stdio
 
 
 if __name__ == "__main__":

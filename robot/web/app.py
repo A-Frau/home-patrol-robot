@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from robot import config
@@ -19,6 +19,8 @@ from robot.motors import Motors
 from robot.sensors import Sensors
 
 INDEX_PAGE = Path(__file__).parent / "templates" / "index.html"
+# Placeholder for /api/photo in mock mode without a camera
+MOCK_PHOTO = Path(__file__).parent / "mock_photo.jpg"
 
 app = FastAPI(title="Home Patrol Robot")
 hw = {}
@@ -26,6 +28,8 @@ hw = {}
 
 @app.on_event("startup")
 def startup():
+    if hw:  # already filled in (tests)
+        return
     hw["sensors"] = Sensors() if config.SENSORS_ENABLED else None
     hw["motors"] = Motors(sensors=hw["sensors"])
     if config.CAMERA_SOURCE == "tapo":
@@ -78,15 +82,34 @@ def look(cmd: LookCommand):
 
 @app.get("/api/status")
 def status():
+    sensors = hw["sensors"]
     return {
         "moving": hw["motors"].moving,
         "blocked": hw["motors"].blocked,
-        "distances_cm": hw["sensors"].distances() if hw["sensors"] else None,
+        "distances_cm": sensors.distances() if sensors else None,
+        "sensors_enabled": sensors is not None,
+        # same check as the reverse block in Motors (None = no sensors, reverse not blocked)
+        "rear_clear": sensors.is_clear("rear", config.REAR_STOP_CM) if sensors else None,
+        "rear_stop_cm": config.REAR_STOP_CM,
+        "watchdog_timeout_s": config.WATCHDOG_TIMEOUT_S,
         "camera": hw["camera"].available,
         "camera_source": config.CAMERA_SOURCE,
         "pan_tilt": getattr(hw["camera"], "pan_tilt", None) is not None,
         "mock": config.MOCK_HARDWARE,
     }
+
+
+@app.get("/api/photo")
+def photo():
+    """One JPEG from the live stream (used by the agent's take_photo)."""
+    camera = hw["camera"]
+    if camera.available:
+        for frame in camera.frames():
+            return Response(content=frame, media_type="image/jpeg")
+    if config.MOCK_HARDWARE:
+        return Response(content=MOCK_PHOTO.read_bytes(), media_type="image/jpeg",
+                        headers={"X-Mock-Photo": "1"})
+    raise HTTPException(status_code=503, detail="Camera not available")
 
 
 @app.get("/stream.mjpg")

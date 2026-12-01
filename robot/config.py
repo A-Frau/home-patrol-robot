@@ -120,15 +120,20 @@ TAPO_TILT_INVERTED = os.environ.get("TAPO_TILT_INVERTED", "").strip().lower() in
 TAPO_WSDL_DIR = os.environ.get("TAPO_WSDL_DIR", "")
 
 # --- Agent (MCP server, agent/mcp_server.py) ---
+# The MCP server is a client of the web app's HTTP API (the web app owns the GPIO pins).
+# Base URL of the robot's web app, e.g. http://192.168.1.x:8000 (set in .env)
+ROBOT_URL = os.environ.get("ROBOT_URL", "http://127.0.0.1:8000").rstrip("/")
+# Per request; a drive heartbeat that takes longer than WATCHDOG_TIMEOUT_S ends the drive
+AGENT_HTTP_TIMEOUT_S = 0.8
 # One drive tool call moves at most this long, then the robot stops by itself
 AGENT_MAX_DRIVE_S = 2.0
 # While a drive tool runs, the command is re-sent this often (must be well below
-# WATCHDOG_TIMEOUT_S): if the MCP server hangs or dies, the watchdog stops the motors
+# WATCHDOG_TIMEOUT_S): if the MCP server or the network hangs, the watchdog stops the motors
 AGENT_HEARTBEAT_S = 0.2
 _REPO = Path(__file__).resolve().parent.parent
 # Every tool call is appended here as one JSON line (timestamp, tool, arguments, result)
 AGENT_LOG_FILE = os.environ.get("AGENT_LOG_FILE", str(_REPO / "logs" / "agent_tools.jsonl"))
-# Photos from take_photo, named by timestamp
+# Photos from take_photo, saved where the MCP server runs, named by timestamp
 PHOTO_DIR = os.environ.get("PHOTO_DIR", str(_REPO / "photos"))
 
 # --- Web server ---

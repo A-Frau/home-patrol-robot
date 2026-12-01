@@ -1,4 +1,7 @@
-"""Tests for the MCP server (agent/mcp_server.py) on mock pins, through a real MCP client.
+"""Tests for the MCP server (agent/mcp_server.py), through a real MCP client.
+
+The robot's HTTP API is mocked by a small fake web server (FakeRobotAPI) for the tool
+behaviour, plus one end-to-end test against the real web app on mock pins.
 
 Run from the repo root:  python -m unittest discover -s tests -v
 Skipped if the MCP SDK is not installed (pip install "mcp>=2.3,<3").
@@ -7,24 +10,26 @@ Skipped if the MCP SDK is not installed (pip install "mcp>=2.3,<3").
 import asyncio
 import json
 import os
-import re
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 os.environ["ROBOT_MOCK"] = "1"
 
 from robot import config  # noqa: E402
-from robot.motors import Motors  # noqa: E402
-from robot.sensors import MockUltrasonicSensor, Sensors  # noqa: E402
 
 try:
     from mcp import Client
 
-    from agent.mcp_server import Robot, create_server
+    from agent.mcp_server import Robot, RobotAPI, create_server
 except ImportError:  # SDK missing (e.g. on the Pi before installing it)
     Client = None
+
+JPEG = b"\xff\xd8\xff\xe0fake-jpeg\xff\xd9"
+SERVER_SOURCE = Path(__file__).resolve().parent.parent / "agent" / "mcp_server.py"
 
 
 def as_dict(result):
@@ -32,12 +37,83 @@ def as_dict(result):
     return json.loads(next(c.text for c in result.content if c.type == "text"))
 
 
-class FakeCamera:
-    available = False
-    pan_tilt = None
+class FakeRobotAPI:
+    """Stands in for robot/web/app.py: same endpoints, same rear-block rule, records requests."""
+
+    def __init__(self):
+        self.rear_cm = 100.0
+        self.moving = False
+        self.blocked = None
+        self.drive_delay_s = 0.0
+        self.look_status = 200
+        self.drives = []                     # (time, direction)
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body, ctype="application/json", headers=None):
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == "/api/status":
+                    self.reply(200, api.status())
+                elif self.path == "/api/photo":
+                    self.reply(200, JPEG, "image/jpeg", {"X-Mock-Photo": "1"})
+                else:
+                    self.reply(404, {"detail": "Not Found"})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/api/drive":
+                    self.reply(200, api.drive(body["direction"]))
+                elif self.path == "/api/look":
+                    if api.look_status == 200:
+                        self.reply(200, {"ok": True, "direction": body["direction"]})
+                    else:
+                        self.reply(api.look_status, {"detail": "This camera has no pan/tilt"})
+                else:
+                    self.reply(404, {"detail": "Not Found"})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.closed = False
+
+    def drive(self, direction):
+        if direction != "stop":
+            time.sleep(self.drive_delay_s)
+        self.drives.append((time.monotonic(), direction))
+        if direction == "backward" and self.rear_cm < config.REAR_STOP_CM:
+            self.moving, self.blocked = False, "rear obstacle"
+            return {"ok": False, "direction": direction, "blocked": self.blocked}
+        self.moving, self.blocked = direction != "stop", None
+        return {"ok": True, "direction": direction, "blocked": None}
+
+    def status(self):
+        distances = {name: 100.0 for name in config.ULTRASONIC_SENSORS}
+        distances["rear"] = self.rear_cm
+        return {"moving": self.moving, "blocked": self.blocked, "distances_cm": distances,
+                "sensors_enabled": True, "rear_clear": self.rear_cm >= config.REAR_STOP_CM,
+                "rear_stop_cm": config.REAR_STOP_CM, "watchdog_timeout_s": config.WATCHDOG_TIMEOUT_S,
+                "camera": False, "camera_source": "pi", "pan_tilt": False, "mock": True}
+
+    def directions(self):
+        return [d for _, d in self.drives]
 
     def close(self):
-        pass
+        if not self.closed:
+            self.closed = True
+            self.httpd.shutdown()
+            self.httpd.server_close()
 
 
 @unittest.skipIf(Client is None, "MCP SDK not installed")
@@ -47,17 +123,12 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         self.old_photo_dir = config.PHOTO_DIR
         config.PHOTO_DIR = str(Path(self.tmp.name) / "photos")
         self.log_file = Path(self.tmp.name) / "tools.jsonl"
-        mocks = {name: MockUltrasonicSensor(name) for name in config.ULTRASONIC_SENSORS}
-        self.rear = mocks["rear"]
-        # background reading thread, like on the robot (readings never go stale mid-drive)
-        self.sensors = Sensors(sensors=mocks, start=True)
-        time.sleep(0.15)
-        self.motors = Motors(sensors=self.sensors)
-        self.robot = Robot(motors=self.motors, sensors=self.sensors, camera=FakeCamera(), log_file=self.log_file)
+        self.fake = FakeRobotAPI()
+        self.robot = Robot(api=RobotAPI(self.fake.url), log_file=self.log_file)
         self.server = create_server(self.robot)
 
     def tearDown(self):
-        self.robot.close()
+        self.fake.close()
         config.PHOTO_DIR = self.old_photo_dir
         self.tmp.cleanup()
 
@@ -68,19 +139,17 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
     def log_entries(self):
         return [json.loads(line) for line in self.log_file.read_text().splitlines()]
 
-    def wheels(self):
-        return (self.motors._left.value, self.motors._right.value)
-
-    async def set_rear(self, cm):
-        self.rear.distance_cm = cm
-        await asyncio.sleep(0.15)      # next sensor round
-
-    # --- tools exist ---
+    # --- tools exist, no direct hardware access ---
 
     async def test_lists_the_six_tools(self):
         async with Client(self.server) as client:
             tools = {t.name for t in (await client.list_tools()).tools}
         self.assertEqual(tools, {"drive", "stop", "look", "take_photo", "read_sensors", "get_status"})
+
+    def test_server_does_not_touch_the_hardware(self):
+        source = SERVER_SOURCE.read_text()
+        for name in ("robot.motors", "robot.sensors", "robot.camera", "robot.tapo", "gpiozero"):
+            self.assertNotIn(name, source, "the MCP server must go through the web app's HTTP API")
 
     # --- drive and safety ---
 
@@ -89,94 +158,99 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.is_error)
         data = as_dict(result)
         self.assertTrue(data["completed"])
+        self.assertTrue(data["stop_confirmed"])
         self.assertGreaterEqual(data["driven_s"], 0.45)
-        self.assertFalse(self.motors.moving)
-        self.assertEqual(self.wheels(), (0, 0))
+        dirs = self.fake.directions()
+        self.assertEqual(dirs[-1], "stop")
+        self.assertGreaterEqual(dirs.count("forward"), 2, "heartbeat: command must be re-sent")
+        self.assertFalse(self.fake.moving)
 
     async def test_drive_longer_than_limit_is_refused(self):
         result = await self.call("drive", {"direction": "forward", "duration_s": config.AGENT_MAX_DRIVE_S + 0.5})
         self.assertTrue(result.is_error)
-        self.assertIsNone(self.robot.last_drive, "motors must not have been started")
-        self.assertFalse(self.motors.moving)
+        self.assertEqual(self.fake.drives, [], "no command may reach the robot")
 
     async def test_drive_rejects_unknown_direction(self):
         result = await self.call("drive", {"direction": "sideways", "duration_s": 0.5})
         self.assertTrue(result.is_error)
-        self.assertFalse(self.motors.moving)
+        self.assertEqual(self.fake.drives, [])
 
     async def test_reverse_blocked_by_rear_obstacle(self):
-        await self.set_rear(config.REAR_STOP_CM - 5)
-        result = await self.call("drive", {"direction": "backward", "duration_s": 1.0})
-        data = as_dict(result)
+        self.fake.rear_cm = config.REAR_STOP_CM - 5
+        data = as_dict(await self.call("drive", {"direction": "backward", "duration_s": 1.0}))
         self.assertFalse(data["completed"])
         self.assertEqual(data["stopped_by"], "rear obstacle")
-        self.assertLess(data["driven_s"], 0.1)
-        self.assertEqual(self.wheels(), (0, 0))
+        self.assertLess(data["driven_s"], 0.2)
+        self.assertEqual(self.fake.directions(), ["backward", "stop"])
 
     async def test_reverse_stops_when_obstacle_appears(self):
         task = asyncio.create_task(self.call("drive", {"direction": "backward", "duration_s": 2.0}))
-        await asyncio.sleep(0.4)
-        self.assertTrue(self.motors.moving)
-        await self.set_rear(10.0)
+        await asyncio.sleep(0.5)
+        self.assertTrue(self.fake.moving)
+        self.fake.rear_cm = 10.0
         data = as_dict(await task)
         self.assertEqual(data["stopped_by"], "rear obstacle")
-        self.assertLess(data["driven_s"], 1.2)
-        self.assertFalse(self.motors.moving)
+        self.assertLess(data["driven_s"], 1.0)
+        self.assertFalse(self.fake.moving)
 
     async def test_stop_interrupts_drive(self):
         async with Client(self.server) as client:
             task = asyncio.create_task(client.call_tool("drive", {"direction": "forward", "duration_s": 2.0}))
             await asyncio.sleep(0.4)
-            self.assertTrue(self.motors.moving)
+            self.assertTrue(self.fake.moving)
             stop = await client.call_tool("stop", {})
             self.assertFalse(stop.is_error)
             data = as_dict(await task)
         self.assertEqual(data["stopped_by"], "stop tool")
         self.assertLess(data["driven_s"], 1.0)
-        self.assertFalse(self.motors.moving)
+        self.assertEqual(self.fake.directions()[-1], "stop", "drive must not restart after stop")
+        self.assertFalse(self.fake.moving)
 
     async def test_cancelled_drive_still_stops(self):
         task = asyncio.create_task(self.robot.drive("forward", 2.0))
         await asyncio.sleep(0.3)
-        self.assertTrue(self.motors.moving)
+        self.assertTrue(self.fake.moving)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        self.assertFalse(self.motors.moving)
-        self.assertEqual(self.wheels(), (0, 0))
+        self.assertEqual(self.fake.directions()[-1], "stop")
+        self.assertFalse(self.fake.moving)
 
-    async def test_heartbeat_keeps_watchdog_armed(self):
-        # The drive loop must re-send well within the watchdog timeout, and a drive
-        # longer than the watchdog timeout must still run to the end.
+    async def test_heartbeat_well_below_watchdog(self):
         self.assertLess(config.AGENT_HEARTBEAT_S, config.WATCHDOG_TIMEOUT_S / 2)
-        old = config.WATCHDOG_TIMEOUT_S
-        config.WATCHDOG_TIMEOUT_S = 0.5
-        try:
-            data = as_dict(await self.call("drive", {"direction": "left", "duration_s": 1.2}))
-        finally:
-            config.WATCHDOG_TIMEOUT_S = old
-        self.assertTrue(data["completed"], data)
+        await self.call("drive", {"direction": "left", "duration_s": 1.2})
+        times = [t for t, d in self.fake.drives if d == "left"]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertTrue(gaps)
+        self.assertLess(max(gaps), config.WATCHDOG_TIMEOUT_S / 2)
 
-    async def test_watchdog_stops_if_server_hangs(self):
-        # Simulate a hung server: drive once, then never send again (blocking sleep).
+    async def test_slow_connection_ends_drive_instead_of_restarting(self):
+        # A heartbeat slower than the watchdog: the robot may have stopped, do not restart it
         old = config.WATCHDOG_TIMEOUT_S
         config.WATCHDOG_TIMEOUT_S = 0.3
         try:
-            self.motors.drive("forward")
-            time.sleep(0.6)
-            self.assertFalse(self.motors.moving)
+            task = asyncio.create_task(self.call("drive", {"direction": "forward", "duration_s": 2.0}))
+            await asyncio.sleep(0.3)
+            self.fake.drive_delay_s = 0.5
+            data = as_dict(await task)
         finally:
             config.WATCHDOG_TIMEOUT_S = old
+        self.assertEqual(data["stopped_by"], "watchdog (connection too slow)")
+        self.assertEqual(self.fake.directions()[-1], "stop")
 
-    def test_server_uses_only_the_public_motor_api(self):
-        source = Path(__file__).resolve().parent.parent.joinpath("agent", "mcp_server.py").read_text()
-        private = re.findall(r"motors\._\w+", source)
-        self.assertEqual(private, [], "the MCP server must not bypass Motors.drive()")
+    async def test_robot_unreachable(self):
+        self.fake.close()
+        result = await self.call("drive", {"direction": "forward", "duration_s": 0.5})
+        self.assertTrue(result.is_error)
+        self.assertIn("not reachable", result.content[0].text)
+        result = await self.call("stop")
+        self.assertTrue(result.is_error)
+        self.assertIn("watchdog", result.content[0].text)
 
     # --- other tools ---
 
     async def test_read_sensors(self):
-        await self.set_rear(42.0)
+        self.fake.rear_cm = 42.0
         data = as_dict(await self.call("read_sensors"))
         self.assertEqual(data["distances_cm"]["rear"], 42.0)
         self.assertTrue(data["rear_clear"])
@@ -187,22 +261,23 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         data = as_dict(await self.call("get_status"))
         self.assertFalse(data["moving"])
         self.assertEqual(data["last_drive"]["direction"], "right")
-        self.assertTrue(data["mock"])
+        self.assertEqual(data["robot_url"], self.fake.url)
 
-    async def test_look_in_mock_mode(self):
+    async def test_look(self):
         data = as_dict(await self.call("look", {"direction": "left"}))
         self.assertTrue(data["ok"])
-        self.assertTrue(data["mock"])
+        self.fake.look_status = 501
+        result = await self.call("look", {"direction": "up"})
+        self.assertTrue(result.is_error)
+        self.assertIn("no pan/tilt", result.content[0].text)
 
     async def test_take_photo_returns_and_saves_image(self):
         result = await self.call("take_photo")
         self.assertFalse(result.is_error)
-        kinds = [c.type for c in result.content]
-        self.assertIn("image", kinds)
+        self.assertIn("image", [c.type for c in result.content])
         info = as_dict(result)
         self.assertTrue(info["mock"])
-        self.assertTrue(Path(info["path"]).exists())
-        self.assertTrue(Path(info["path"]).read_bytes().startswith(b"\xff\xd8"))   # JPEG
+        self.assertEqual(Path(info["path"]).read_bytes(), JPEG)
 
     # --- logging ---
 
@@ -220,7 +295,71 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(entries[1]["result"]["completed"])
         self.assertFalse(entries[2]["ok"])
         self.assertIn("duration_s", entries[2]["result"])
-        self.assertNotIn("\\xff", json.dumps(entries[3]))      # no image bytes in the log
+        self.assertNotIn("fake-jpeg", json.dumps(entries[3]))      # no image bytes in the log
+
+
+@unittest.skipIf(Client is None, "MCP SDK not installed")
+class McpAgainstRealWebAppTest(unittest.IsolatedAsyncioTestCase):
+    """End to end: MCP tools -> HTTP -> real web app -> Motors safety layer (mock pins)."""
+
+    def setUp(self):
+        import uvicorn
+
+        from robot.motors import Motors
+        from robot.sensors import MockUltrasonicSensor, Sensors
+        from robot.web import app as webapp
+
+        class NoCamera:
+            available = False
+            pan_tilt = None
+
+            def close(self):
+                pass
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_photo_dir = config.PHOTO_DIR
+        config.PHOTO_DIR = str(Path(self.tmp.name) / "photos")
+        mocks = {name: MockUltrasonicSensor(name) for name in config.ULTRASONIC_SENSORS}
+        self.rear = mocks["rear"]
+        sensors = Sensors(sensors=mocks, start=True)
+        time.sleep(0.15)
+        self.webapp = webapp
+        webapp.hw.update(sensors=sensors, motors=Motors(sensors=sensors), camera=NoCamera())
+        self.uvicorn = uvicorn.Server(uvicorn.Config(webapp.app, host="127.0.0.1", port=0, log_level="warning"))
+        self.thread = threading.Thread(target=self.uvicorn.run, daemon=True)
+        self.thread.start()
+        while not self.uvicorn.started:
+            time.sleep(0.02)
+        port = self.uvicorn.servers[0].sockets[0].getsockname()[1]
+        self.robot = Robot(api=RobotAPI(f"http://127.0.0.1:{port}"), log_file=Path(self.tmp.name) / "t.jsonl")
+        self.server = create_server(self.robot)
+
+    def tearDown(self):
+        self.uvicorn.should_exit = True          # app shutdown closes motors, sensors, camera
+        self.thread.join(timeout=10)
+        self.webapp.hw.clear()
+        config.PHOTO_DIR = self.old_photo_dir
+        self.tmp.cleanup()
+
+    async def test_end_to_end(self):
+        motors = self.webapp.hw["motors"]
+        async with Client(self.server) as client:
+            data = as_dict(await client.call_tool("drive", {"direction": "forward", "duration_s": 0.4}))
+            self.assertTrue(data["completed"], data)
+            self.assertFalse(motors.moving)
+
+            self.rear.distance_cm = config.REAR_STOP_CM - 5
+            await asyncio.sleep(0.15)
+            data = as_dict(await client.call_tool("drive", {"direction": "backward", "duration_s": 1.0}))
+            self.assertEqual(data["stopped_by"], "rear obstacle")
+            self.assertEqual((motors._left.value, motors._right.value), (0, 0))
+
+            sensors = as_dict(await client.call_tool("read_sensors", {}))
+            self.assertFalse(sensors["rear_clear"])
+            photo = await client.call_tool("take_photo", {})
+            self.assertTrue(as_dict(photo)["mock"])
+            look = await client.call_tool("look", {"direction": "left"})
+            self.assertTrue(look.is_error)       # no pan/tilt on this camera: 501 passed through
 
 
 if __name__ == "__main__":
