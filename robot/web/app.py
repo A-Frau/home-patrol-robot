@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from robot import config
 from robot.camera import Camera
 from robot.motors import Motors
+from robot.sensors import Sensors
 
 INDEX_PAGE = Path(__file__).parent / "templates" / "index.html"
 
@@ -25,7 +26,8 @@ hw = {}
 
 @app.on_event("startup")
 def startup():
-    hw["motors"] = Motors()
+    hw["sensors"] = Sensors() if config.SENSORS_ENABLED else None
+    hw["motors"] = Motors(sensors=hw["sensors"])
     if config.CAMERA_SOURCE == "tapo":
         from robot.tapo import TapoCamera
 
@@ -37,6 +39,8 @@ def startup():
 @app.on_event("shutdown")
 def shutdown():
     hw["motors"].close()
+    if hw["sensors"]:
+        hw["sensors"].close()
     hw["camera"].close()
 
 
@@ -55,8 +59,8 @@ def index():
 
 @app.post("/api/drive")
 def drive(cmd: DriveCommand):
-    hw["motors"].drive(cmd.direction)
-    return {"ok": True, "direction": cmd.direction}
+    ok = hw["motors"].drive(cmd.direction)
+    return {"ok": ok, "direction": cmd.direction, "blocked": hw["motors"].blocked}
 
 
 @app.post("/api/look")
@@ -76,6 +80,8 @@ def look(cmd: LookCommand):
 def status():
     return {
         "moving": hw["motors"].moving,
+        "blocked": hw["motors"].blocked,
+        "distances_cm": hw["sensors"].distances() if hw["sensors"] else None,
         "camera": hw["camera"].available,
         "camera_source": config.CAMERA_SOURCE,
         "pan_tilt": getattr(hw["camera"], "pan_tilt", None) is not None,

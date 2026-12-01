@@ -2,6 +2,12 @@
 
 The MDD3A uses two PWM pins per motor and has no enable and no standby pin,
 so gpiozero's Motor(..., pwm=True) drives it directly.
+
+Safety layer: everything that moves the robot (web page, later patrol and agent)
+goes through Motors.drive(), so the checks here cannot be bypassed:
+- watchdog: stop if no command arrives within WATCHDOG_TIMEOUT_S
+- rear obstacle: "backward" is refused, and a running reverse is stopped,
+  when the rear distance is below REAR_STOP_CM (or the reading is missing)
 """
 
 import threading
@@ -23,16 +29,21 @@ class Motors:
     The watchdog stops the motors if no command arrives within
     config.WATCHDOG_TIMEOUT_S. The web page must keep sending commands
     while a button is held.
+
+    sensors: optional robot.sensors.Sensors. Without it there is no obstacle check.
     """
 
     DIRECTIONS = ("forward", "backward", "left", "right", "stop")
 
-    def __init__(self):
+    def __init__(self, sensors=None):
+        self._sensors = sensors
         self._left = Motor(**config.LEFT_MOTOR, pwm=True)
         self._right = Motor(**config.RIGHT_MOTOR, pwm=True)
         self._lock = threading.Lock()
         self._last_command = 0.0
         self._moving = False
+        self._direction = "stop"
+        self.blocked = None          # reason the last command was refused, or None
         self._running = True
         self._watchdog = threading.Thread(target=self._watch, daemon=True)
         self._watchdog.start()
@@ -42,6 +53,7 @@ class Motors:
         return self._moving
 
     def drive(self, direction):
+        """Run a drive command. Returns False (and stops) if the safety layer refuses it."""
         s, t = config.DRIVE_SPEED, config.TURN_SPEED
         speeds = {
             "forward": (s, s),
@@ -53,9 +65,16 @@ class Motors:
         if direction not in speeds:
             raise ValueError(f"Unknown direction: {direction}")
         with self._lock:
+            self._last_command = time.monotonic()
+            if direction == "backward" and not self._rear_clear():
+                self._halt()
+                self.blocked = "rear obstacle"
+                return False
             self._set(*speeds[direction])
             self._moving = direction != "stop"
-            self._last_command = time.monotonic()
+            self._direction = direction
+            self.blocked = None
+            return True
 
     def stop(self):
         self.drive("stop")
@@ -68,6 +87,16 @@ class Motors:
         self._right.close()
 
     # --- internal ---
+
+    def _rear_clear(self):
+        if self._sensors is None:
+            return True
+        return self._sensors.is_clear("rear", config.REAR_STOP_CM)
+
+    def _halt(self):
+        self._set(0.0, 0.0)
+        self._moving = False
+        self._direction = "stop"
 
     def _set(self, left, right):
         if config.LEFT_INVERTED:
@@ -88,9 +117,12 @@ class Motors:
 
     def _watch(self):
         while self._running:
-            time.sleep(0.1)
+            time.sleep(0.05)
             with self._lock:
-                timed_out = time.monotonic() - self._last_command > config.WATCHDOG_TIMEOUT_S
-                if self._moving and timed_out:
-                    self._set(0.0, 0.0)
-                    self._moving = False
+                if not self._moving:
+                    continue
+                if time.monotonic() - self._last_command > config.WATCHDOG_TIMEOUT_S:
+                    self._halt()
+                elif self._direction == "backward" and not self._rear_clear():
+                    self._halt()
+                    self.blocked = "rear obstacle"

@@ -21,12 +21,19 @@ _load_env_file()
 # Run without real hardware (laptop development): ROBOT_MOCK=1
 MOCK_HARDWARE = os.environ.get("ROBOT_MOCK") == "1"
 
-# --- Motor driver Cytron MDD3A (BCM pin numbers) ---
-# The MDD3A takes two PWM pins per motor and has no enable and no standby pin:
+# --- Motor drivers: 2x DRV8833, one board per side (BCM pin numbers) ---
+# Each side has 2 motors (front + rear) that always run together:
+#   channel A (AOUT1/AOUT2) -> front motor, channel B (BOUT1/BOUT2) -> rear motor.
+# On each board AIN1+BIN1 are tied together ("forward" pin) and AIN2+BIN2 are tied
+# together ("backward" pin), so one side still needs only 2 PWM pins.
+# EEP/SLP (sleep) pin to 3.3 V = always awake. VM from the AA pack (max 10.8 V: never
+# more than 6 NiMH cells). Board GND to Pi GND.
 # PWM on "forward" with "backward" low turns one way, the other way round reverses.
-# Both pins low = stop.
-LEFT_MOTOR = {"forward": 17, "backward": 27}   # M1A, M1B
-RIGHT_MOTOR = {"forward": 23, "backward": 24}  # M2A, M2B
+# Both pins low = stop (coast).
+# Fallback: Cytron MDD3A (3 A) if the DRV8833 cuts out under load. Same 2 pins per side
+# (M1A/M1B left, M2A/M2B right), no code change.
+LEFT_MOTOR = {"forward": 17, "backward": 27}   # left board  AIN1+BIN1, AIN2+BIN2
+RIGHT_MOTOR = {"forward": 23, "backward": 24}  # right board AIN1+BIN1, AIN2+BIN2
 # Note: 4 PWM pins means software PWM (the Pi has only 2 hardware PWM channels).
 # If the motors hum or run rough, install pigpio and use its pin factory:
 #   sudo apt install pigpio python3-pigpio && sudo systemctl enable --now pigpiod
@@ -42,6 +49,40 @@ TURN_SPEED = 0.45
 
 # Safety: stop motors if no drive command arrives within this time
 WATCHDOG_TIMEOUT_S = 1.0
+
+# --- GPIO pin plan (BCM numbers), one place for all pins ---
+#   2, 3          I2C: MPU-6050, later PCA9685 (arm) and INA219 (battery)
+#   18, 19, 21    I2S: MAX98357A amp (BCLK, LRCLK, DIN)
+#   20            kept free (I2S data in, if a I2S mic replaces the USB mic)
+#   14, 15        kept free (UART: serial console, later LiDAR)
+#   17, 27, 23, 24  motors (see above)
+#   22/25, 5/6, 12/13, 26/16  ultrasonic trigger/echo (below)
+#   7, 8, 9, 10   reserved for the 2 wheel encoders in phase 3 (SPI is not used)
+#   4, 11         spare
+
+# --- Ultrasonic sensors HC-SR04 (Hindernissensoren) ---
+# 5 V supply. Echo goes through a 1k/2k voltage divider (5 V -> 3.3 V) before the Pi pin.
+# angle_deg: direction of the beam, 0 = straight ahead, positive = to the left.
+# Rear sensor: centre, mounted low, tilted ~5 deg up so the beam misses the floor.
+ULTRASONIC_SENSORS = {
+    "front":       {"trigger": 22, "echo": 25, "angle_deg": 0,   "tilt_deg": 0},
+    "front_left":  {"trigger": 5,  "echo": 6,  "angle_deg": 30,  "tilt_deg": 0},
+    "front_right": {"trigger": 12, "echo": 13, "angle_deg": -30, "tilt_deg": 0},
+    "rear":        {"trigger": 26, "echo": 16, "angle_deg": 180, "tilt_deg": 5},
+}
+# Set SENSORS_ENABLED=false in .env while the sensors are not wired yet
+# (otherwise the fail-safe below blocks reverse driving).
+SENSORS_ENABLED = os.environ.get("SENSORS_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+# Sensors are read one after another (never at the same time) to avoid crosstalk.
+SENSOR_ECHO_TIMEOUT_S = 0.05   # max wait per ping (HC-SR04 echo is at most ~38 ms)
+SENSOR_GAP_S = 0.02            # pause before the next sensor pings (old echoes fade)
+SENSOR_MAX_CM = 400.0          # HC-SR04 range; no echo pulse end = "nothing in range"
+SENSOR_STALE_S = 0.5           # older readings count as missing
+# Missing, stale or failed reading = treat as blocked (safe side)
+SENSOR_FAIL_SAFE = True
+
+# Safety: reverse (backward) is blocked when the rear distance is below this
+REAR_STOP_CM = 25.0
 
 # --- Camera ---
 # "pi"   = camera on the Pi camera port (IMX219 / Camera v2)
