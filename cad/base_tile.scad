@@ -69,6 +69,9 @@ mm_cradle_len = 38;
 mm_foot_w = 50;
 mm_grid = 20;
 mm_hole_d = 3.4;
+// Mount holes are slots along Y: the mount can slide this far in/out (+-) to set the
+// wheel position if wheel_offset differs from the value above
+mm_adjust_y = 5;
 // Cable hole next to each motor mount (slot, long side along Y)
 cable_hole = [8, 16];
 cable_hole_x = 84;    // |x|
@@ -140,8 +143,9 @@ magnets = concat(
 function motor_holes() = [for (c = corners, i = mm_hole_in, d = [-1, 1])
     [c[0] * axle_x + d * mm_grid / 2, c[1] * (mm_plate_y - i)]];
 // Foot footprint [x0, y0, x1, y1] per corner
+// (widened by mm_adjust_y on both sides: covers every slot position)
 function foot_rect(c) = let(
-        y_out = c[1] * mm_plate_y, y_in = c[1] * (mm_plate_y - mm_foot_len))
+        y_out = c[1] * (mm_plate_y + mm_adjust_y), y_in = c[1] * (mm_plate_y - mm_foot_len - mm_adjust_y))
     [c[0] * axle_x - mm_foot_w / 2, min(y_out, y_in), c[0] * axle_x + mm_foot_w / 2, max(y_out, y_in)];
 
 // Velcro slots: [centre x, centre y], long side along X (straps run along Y under the plate)
@@ -175,6 +179,14 @@ tile_a_len = L2 + lap;
 tile_b_len = L2;
 assert(tile_a_len <= 256 && base_w <= 256, "tile A does not fit the A1 bed");
 assert(arm_zone_x0 + arm_zone[0] <= front_sensor_holes[0][0] - 5, "arm zone runs into the sensor bracket");
+// Cable slots and Velcro slots must stay clear of the motor feet over the whole adjustment range
+function rects_overlap(a, b, m) = a[0] < b[2] + m && a[2] > b[0] - m && a[1] < b[3] + m && a[3] > b[1] - m;
+function centred_rect(p, size) = [p[0] - size[0] / 2, p[1] - size[1] / 2, p[0] + size[0] / 2, p[1] + size[1] / 2];
+for (c = corners, h = cable_holes)
+    assert(!rects_overlap(centred_rect(h, cable_hole), foot_rect(c), 2), "a cable slot is within 2 mm of a motor mount foot");
+for (c = corners, sl = slots)
+    assert(!rects_overlap(centred_rect(sl, [slot_len, slot_w]), foot_rect(c), 1), "a Velcro slot overlaps a motor mount foot");
+assert(mm_plate_y + mm_adjust_y < W2 - rib_t, "motor mount slides into the perimeter rib");
 for (s = deck_standoffs) assert(s[0] < arm_zone_x0 - 5, "a deck standoff is inside the arm zone");
 
 echo(str("Base ", base_l, " x ", base_w, " x ", plate_t, " mm, ribs ", rib_h, " mm deep"));
@@ -186,7 +198,9 @@ echo(str("Track (Spurweite, wheel centres): ", 2 * (mm_plate_y + wheel_offset + 
 echo(str("Overall: ", 2 * axle_x + wheel_d, " (wheels) / ", base_l, " (base) x ",
          2 * (W2 + wheel_gap + wheel_w), " mm"));
 echo(str("Motor mount face plate at |y| = ", mm_plate_y, ", foot holes at |y| = ", mm_plate_y - mm_hole_in[0],
-         " / ", mm_plate_y - mm_hole_in[1], ", |x| = ", axle_x - mm_grid / 2, " / ", axle_x + mm_grid / 2));
+         " / ", mm_plate_y - mm_hole_in[1], ", |x| = ", axle_x - mm_grid / 2, " / ", axle_x + mm_grid / 2,
+         "; slots +-", mm_adjust_y, " mm in y (wheel_offset ", wheel_offset - mm_adjust_y, "..", wheel_offset + mm_adjust_y,
+         " mm keeps the ", wheel_gap, " mm wheel gap)"));
 echo(str("Arm zone: x ", arm_zone_x0, "..", arm_zone_x0 + arm_zone[0], ", y +-", arm_zone[1] / 2,
          ", pad ", arm_pad_t, " mm, inserts on ", insert_square, " mm square"));
 echo(str("Grid holes: ", len(grid_holes), ", magnet pockets: ", len(magnets)));
@@ -236,8 +250,9 @@ module arm_pad() {
 module holes() {
     zb = -rib_h - 1;
     ht = rib_h + arm_pad_t + plate_t + 2;
-    for (p = concat(grid_holes, motor_holes()))
-        translate([p[0], p[1], zb]) cylinder(d = grid_hole_d, h = ht);
+    for (p = grid_holes) translate([p[0], p[1], zb]) cylinder(d = grid_hole_d, h = ht);
+    for (p = motor_holes())
+        translate([p[0], p[1], zb]) linear_extrude(ht) rounded_slot([mm_hole_d, mm_hole_d + 2 * mm_adjust_y]);
     for (p = deck_standoffs) translate([p[0], p[1], zb]) cylinder(d = standoff_hole_d, h = ht);
     for (p = concat(front_sensor_holes, camera_holes, rear_sensor_holes))
         translate([p[0], p[1], zb]) cylinder(d = bracket_hole_d, h = ht);
