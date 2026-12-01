@@ -1,7 +1,9 @@
-"""Two DC motors on a Cytron MDD3A driver, with a safety watchdog (Totmannschalter).
+"""Left and right drive sides on 2x DRV8833, with a safety watchdog (Totmannschalter).
 
-The MDD3A uses two PWM pins per motor and has no enable and no standby pin,
-so gpiozero's Motor(..., pwm=True) drives it directly.
+One DRV8833 board per side drives its 2 motors (front + rear) together. The board's
+inputs are tied in pairs (AIN1+BIN1, AIN2+BIN2) and SLP is held at 3.3 V, so each
+side needs just two PWM pins and gpiozero's Motor(..., pwm=True) drives it directly.
+Wiring details in config.py. Fallback: Cytron MDD3A, same 2 pins per side, no code change.
 
 Safety layer: everything that moves the robot (web page, later patrol and agent)
 goes through Motors.drive(), so the checks here cannot be bypassed:
