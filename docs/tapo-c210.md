@@ -45,7 +45,7 @@ and set it in `.env`:
 
 ```bash
 find ~/.local /usr/local /usr -name devicemgmt.wsdl 2>/dev/null
-# .env:  TAPO_WSDL_DIR=/home/praew/.local/lib/python3.4/site-packages/wsdl
+# .env:  TAPO_WSDL_DIR=~/.local/lib/python3.4/site-packages/wsdl
 ```
 
 If the files are missing, copy the `wsdl` folder from

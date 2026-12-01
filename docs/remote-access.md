@@ -10,7 +10,7 @@ How to reach the robot's web page from outside the flat, without opening any por
 Phone (Tailscale app)
    │  encrypted WireGuard tunnel
    ▼
-LXC 100 "tailscale" on Proxmox (192.168.1.102)
+LXC 100 "tailscale" on Proxmox (192.168.1.x)
    │  IP forwarding (Weiterleitung)
    ▼
 Home network 192.168.1.0/24
