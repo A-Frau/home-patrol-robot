@@ -92,6 +92,11 @@ SENSOR_FAIL_SAFE = True
 # Safety: reverse (backward) is blocked when the rear distance is below this
 REAR_STOP_CM = 25.0
 
+# Human override: a "stop" from the drive page (header X-Robot-Source: web) blocks drive
+# commands from the agent (X-Robot-Source: agent) for this long. Every web stop restarts
+# the hold; after it, the agent may drive again. Requests without the header count as agent.
+OVERRIDE_HOLD_S = 5.0
+
 # --- Camera ---
 # "pi"   = camera on the Pi camera port (IMX219 / Camera v2)
 # "tapo" = TP-Link Tapo C210 over WiFi (RTSP video + ONVIF pan/tilt)

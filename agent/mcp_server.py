@@ -18,6 +18,8 @@ Motors safety layer applies to every command:
   robot's watchdog stops the motors. If one heartbeat took longer than the watchdog
   timeout (the robot may have stopped in between), the drive ends instead of restarting.
 - stop() always works, also while a drive() call is running
+- human override: a stop on the drive page makes the web app refuse agent drive commands
+  (HTTP 409 "human override") for OVERRIDE_HOLD_S; drive() then ends at once
 Every tool call is logged as one JSON line (timestamp, tool, arguments, result) to
 config.AGENT_LOG_FILE, and to stderr. Never print to stdout: stdio is the MCP channel.
 """
@@ -78,8 +80,9 @@ class RobotAPI:
 
     def _request(self, method, path, body):
         data = json.dumps(body).encode() if body is not None else None
+        # X-Robot-Source: agent -> the web app applies the human override to these requests
         req = urllib.request.Request(self.base_url + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "X-Robot-Source": "agent"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
                 return dict(resp.headers), resp.read()
@@ -147,7 +150,15 @@ class Robot:
                     try:
                         # Same call as the drive page: the safety layer may refuse it
                         reply = await self.api.post_json("/api/drive", {"direction": direction})
-                    except (RobotUnreachable, RobotHTTPError) as exc:
+                    except RobotHTTPError as exc:
+                        if exc.status == 409:          # a human pressed stop on the drive page
+                            stopped_by = str(exc.detail)
+                            break
+                        if last_ok is None:
+                            raise ToolError(str(exc)) from None
+                        stopped_by, error = "connection error", str(exc)
+                        break
+                    except RobotUnreachable as exc:
                         if last_ok is None:
                             raise ToolError(str(exc)) from None
                         stopped_by, error = "connection error", str(exc)
@@ -284,8 +295,9 @@ def create_server(robot):
     async def drive(direction: MOVE_DIRECTIONS, duration_s: float = 1.0) -> dict:
         """Drive for duration_s seconds (max 2), then stop. left/right turn on the spot.
 
-        Returns completed=false and stopped_by if the safety layer stopped the robot early
-        (e.g. "rear obstacle" when reversing towards something, or "stop tool").
+        Returns completed=false and stopped_by if the robot was stopped early: "rear obstacle"
+        (reversing towards something), "human override" (a person pressed stop on the drive
+        page: wait and ask before driving again) or "stop tool".
         """
         args = {"direction": direction, "duration_s": duration_s}
         return await logged("drive", args, lambda: robot.drive(direction, duration_s))

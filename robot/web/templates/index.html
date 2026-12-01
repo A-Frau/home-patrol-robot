@@ -56,7 +56,8 @@
   function send(direction) {
     return fetch("/api/drive", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // "web" = a human: a stop from here pauses the agent (human override)
+      headers: { "Content-Type": "application/json", "X-Robot-Source": "web" },
       body: JSON.stringify({ direction }),
     }).catch(() => {});
   }
@@ -113,7 +114,8 @@
       const s = await (await fetch("/api/status")).json();
       document.getElementById("look").hidden = !s.pan_tilt;
       document.getElementById("status").textContent =
-        `${s.moving ? "Moving" : "Stopped"} · camera ${s.camera ? "on" : "off"}${s.mock ? " · mock mode" : ""}`;
+        `${s.moving ? "Moving" : "Stopped"} · camera ${s.camera ? "on" : "off"}${s.mock ? " · mock mode" : ""}` +
+        (s.override && s.override.active ? ` · agent paused ${Math.ceil(s.override.remaining_s)} s` : "");
     } catch {
       document.getElementById("status").textContent = "No connection";
     }

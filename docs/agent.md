@@ -21,7 +21,7 @@ any machine in the home network (or the Pi itself).
 
 | Tool | What it does | API call |
 |---|---|---|
-| `drive(direction, duration_s=1.0)` | `forward`, `backward`, `left`, `right` (turn on the spot) for at most 2 s, then stops by itself. Returns `completed`, `driven_s`, `stopped_by` (e.g. `"rear obstacle"`, `"stop tool"`) and `stop_confirmed` | `POST /api/drive` every 0.2 s, then `stop` |
+| `drive(direction, duration_s=1.0)` | `forward`, `backward`, `left`, `right` (turn on the spot) for at most 2 s, then stops by itself. Returns `completed`, `driven_s`, `stopped_by` (e.g. `"rear obstacle"`, `"human override"`, `"stop tool"`) and `stop_confirmed` | `POST /api/drive` every 0.2 s, then `stop` |
 | `stop()` | Stops now, also in the middle of a `drive()` | `POST /api/drive` `stop` |
 | `look(direction)` | Camera pan/tilt one step (`left`, `right`, `up`, `down`), Tapo C210 only. The robot does not move | `POST /api/look` |
 | `take_photo()` | Returns a JPEG and saves it in `photos/` (where the MCP server runs) with a timestamp | `GET /api/photo` |
@@ -47,8 +47,27 @@ The robot side does not change: the web app's `Motors` checks every command.
 - A test checks that `agent/mcp_server.py` imports no hardware module (`robot.motors`,
   `gpiozero`, ...).
 
-The phone page and the agent can now drive at the same time. The last command wins, so
-whoever is watching the phone can always press stop.
+### Human override
+
+The person on the drive page always wins. Every `/api/drive` request names its source in
+the header `X-Robot-Source`: the drive page sends `web`, the MCP server sends `agent`.
+Requests without the header count as `agent`.
+
+- A `stop` from `web` starts a hold of `OVERRIDE_HOLD_S` (5 s, in `config.py`). Every
+  further web stop restarts it (the page sends `stop` each time a button is released).
+- During the hold, drive commands from `agent` are refused with HTTP 409
+  `{"detail": "human override"}`. Agent `stop` is always allowed, web commands are never
+  blocked.
+- The MCP `drive()` ends at once: `completed: false`, `stopped_by: "human override"`, in
+  the result and in the log. A new `drive()` during the hold ends the same way without
+  moving the robot.
+- After the hold the agent may drive again; the next web command clears the latch.
+- `/api/status` shows `"override": {"active": true, "remaining_s": 3.2, "hold_s": 5.0}`,
+  and the drive page shows "agent paused N s".
+
+Note: while a person holds a drive button for longer than 5 s without releasing, the hold
+from their last stop can run out. The agent is then allowed again and both send commands;
+release the button (= stop) to lock it out again.
 
 ## Setup
 
@@ -138,6 +157,8 @@ python -m unittest discover -s tests -v
 `tests/test_mcp_server.py` runs the tools through a real MCP client against a fake robot
 API (a small local HTTP server with the same endpoints and rear-block rule): limits, rear
 obstacle block (before and during a reverse), `stop` during `drive`, cancelled calls,
-heartbeat timing, slow connection, robot unreachable, photo, and the log. One end-to-end
-test runs the real web app (mock pins) in the background and drives it through the MCP
-tools. Skipped if `mcp` is not installed.
+heartbeat timing, slow connection, robot unreachable, human override (409), the `agent`
+header, photo, and the log. End-to-end tests run the real web app (mock pins) in the
+background: driving through the MCP tools, a phone stop during an agent drive (agent
+locked out for the hold, allowed again after it), and the override rules on the API.
+Skipped if `mcp` is not installed.

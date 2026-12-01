@@ -46,6 +46,8 @@ class FakeRobotAPI:
         self.blocked = None
         self.drive_delay_s = 0.0
         self.look_status = 200
+        self.override = False                # simulate an active human override (409)
+        self.sources = []                    # X-Robot-Source header of every request
         self.drives = []                     # (time, direction)
         api = self
 
@@ -64,6 +66,7 @@ class FakeRobotAPI:
                 self.wfile.write(data)
 
             def do_GET(self):
+                api.sources.append(self.headers.get("X-Robot-Source"))
                 if self.path == "/api/status":
                     self.reply(200, api.status())
                 elif self.path == "/api/photo":
@@ -72,9 +75,13 @@ class FakeRobotAPI:
                     self.reply(404, {"detail": "Not Found"})
 
             def do_POST(self):
+                api.sources.append(self.headers.get("X-Robot-Source"))
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/api/drive":
-                    self.reply(200, api.drive(body["direction"]))
+                    if api.override and body["direction"] != "stop":
+                        self.reply(409, {"detail": "human override"})
+                    else:
+                        self.reply(200, api.drive(body["direction"]))
                 elif self.path == "/api/look":
                     if api.look_status == 200:
                         self.reply(200, {"ok": True, "direction": body["direction"]})
@@ -247,6 +254,27 @@ class McpServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.is_error)
         self.assertIn("watchdog", result.content[0].text)
 
+    async def test_human_override_ends_drive(self):
+        task = asyncio.create_task(self.call("drive", {"direction": "forward", "duration_s": 2.0}))
+        await asyncio.sleep(0.4)
+        self.fake.override = True            # a person pressed stop on the phone
+        self.fake.drive("stop")
+        data = as_dict(await task)
+        self.assertEqual(data["stopped_by"], "human override")
+        self.assertFalse(data["completed"])
+        self.assertLess(data["driven_s"], 1.0)
+        self.assertFalse(self.fake.moving)
+        entry = self.log_entries()[-1]
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["result"]["stopped_by"], "human override")
+
+    async def test_agent_header_on_every_request(self):
+        await self.call("drive", {"direction": "forward", "duration_s": 0.2})
+        await self.call("read_sensors")
+        await self.call("take_photo")
+        self.assertTrue(self.fake.sources)
+        self.assertEqual(set(self.fake.sources), {"agent"})
+
     # --- other tools ---
 
     async def test_read_sensors(self):
@@ -331,10 +359,35 @@ class McpAgainstRealWebAppTest(unittest.IsolatedAsyncioTestCase):
         while not self.uvicorn.started:
             time.sleep(0.02)
         port = self.uvicorn.servers[0].sockets[0].getsockname()[1]
-        self.robot = Robot(api=RobotAPI(f"http://127.0.0.1:{port}"), log_file=Path(self.tmp.name) / "t.jsonl")
+        self.url = f"http://127.0.0.1:{port}"
+        self.log_file = Path(self.tmp.name) / "t.jsonl"
+        self.robot = Robot(api=RobotAPI(self.url), log_file=self.log_file)
         self.server = create_server(self.robot)
+        webapp.override.clear()
+        self.old_hold = config.OVERRIDE_HOLD_S
+
+    def http(self, method, path, body=None, source=None):
+        """Raw request to the web app, like the phone page (source="web") would send it."""
+        import urllib.error
+        import urllib.request
+
+        headers = {"Content-Type": "application/json"}
+        if source:
+            headers["X-Robot-Source"] = source
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    async def ahttp(self, *args, **kwargs):
+        return await asyncio.to_thread(self.http, *args, **kwargs)
 
     def tearDown(self):
+        config.OVERRIDE_HOLD_S = self.old_hold
+        self.webapp.override.clear()
         self.uvicorn.should_exit = True          # app shutdown closes motors, sensors, camera
         self.thread.join(timeout=10)
         self.webapp.hw.clear()
@@ -360,6 +413,84 @@ class McpAgainstRealWebAppTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(as_dict(photo)["mock"])
             look = await client.call_tool("look", {"direction": "left"})
             self.assertTrue(look.is_error)       # no pan/tilt on this camera: 501 passed through
+
+    async def test_phone_stop_during_agent_drive(self):
+        config.OVERRIDE_HOLD_S = 1.0
+        motors = self.webapp.hw["motors"]
+        async with Client(self.server) as client:
+            task = asyncio.create_task(client.call_tool("drive", {"direction": "forward", "duration_s": 2.0}))
+            await asyncio.sleep(0.4)
+            self.assertTrue(motors.moving)
+            status, _ = await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="web")
+            self.assertEqual(status, 200)
+            self.assertFalse(motors.moving)
+
+            data = as_dict(await task)
+            self.assertEqual(data["stopped_by"], "human override")
+            self.assertLess(data["driven_s"], 1.0)
+            self.assertFalse(motors.moving, "the agent must not restart the robot")
+
+            _, st = await self.ahttp("GET", "/api/status")
+            self.assertTrue(st["override"]["active"])
+            self.assertGreater(st["override"]["remaining_s"], 0)
+            self.assertEqual(st["override"]["hold_s"], 1.0)
+
+            # A new agent drive during the hold is refused at once, nothing moves
+            data = as_dict(await client.call_tool("drive", {"direction": "left", "duration_s": 1.0}))
+            self.assertEqual(data["stopped_by"], "human override")
+            self.assertLess(data["driven_s"], 0.2)
+            self.assertFalse(motors.moving)
+
+            # After the hold the agent may drive again
+            await asyncio.sleep(1.1)
+            _, st = await self.ahttp("GET", "/api/status")
+            self.assertFalse(st["override"]["active"])
+            data = as_dict(await client.call_tool("drive", {"direction": "forward", "duration_s": 0.3}))
+            self.assertTrue(data["completed"], data)
+
+        entries = [json.loads(line) for line in self.log_file.read_text().splitlines()]
+        reasons = [e["result"].get("stopped_by") for e in entries if e["tool"] == "drive"]
+        self.assertEqual(reasons, ["human override", "human override", None])
+
+    async def test_override_rules_on_the_api(self):
+        status, _ = await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="web")
+        self.assertEqual(status, 200)
+        # agent drive refused with 409 "human override"
+        status, body = await self.ahttp("POST", "/api/drive", {"direction": "forward"}, source="agent")
+        self.assertEqual((status, body["detail"]), (409, "human override"))
+        # no header counts as agent
+        status, _ = await self.ahttp("POST", "/api/drive", {"direction": "forward"})
+        self.assertEqual(status, 409)
+        # agent stop is always allowed
+        status, _ = await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="agent")
+        self.assertEqual(status, 200)
+        # the human is never blocked
+        status, body = await self.ahttp("POST", "/api/drive", {"direction": "left"}, source="web")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["source"], "web")
+        await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="web")
+        # without a web stop there is no override
+        self.webapp.override.clear()
+        status, _ = await self.ahttp("POST", "/api/drive", {"direction": "forward"}, source="agent")
+        self.assertEqual(status, 200)
+        await self.ahttp("POST", "/api/drive", {"direction": "stop"}, source="agent")
+
+    def test_web_command_after_hold_clears_latch(self):
+        from robot.web.app import HumanOverride
+
+        config.OVERRIDE_HOLD_S = 0.2
+        o = HumanOverride()
+        o.note("web", "stop")
+        self.assertTrue(o.blocks("agent", "forward"))
+        self.assertFalse(o.blocks("agent", "stop"))
+        self.assertFalse(o.blocks("web", "forward"))
+        o.note("web", "forward")             # during the hold: latch stays
+        self.assertTrue(o.active())
+        time.sleep(0.25)
+        self.assertFalse(o.blocks("agent", "forward"))
+        o.note("web", "left")                # after the hold: latch cleared
+        self.assertIsNone(o._since)
 
 
 if __name__ == "__main__":

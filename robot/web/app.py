@@ -6,10 +6,12 @@ With the Tapo C210: CAMERA_SOURCE=tapo (and TAPO_* in .env), see docs/tapo-c210.
 Then open http://<pi-hostname>.local:8000 on the phone.
 """
 
+import threading
+import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -24,6 +26,53 @@ MOCK_PHOTO = Path(__file__).parent / "mock_photo.jpg"
 
 app = FastAPI(title="Home Patrol Robot")
 hw = {}
+
+
+class HumanOverride:
+    """A stop from the drive page (source "web") locks the agent out for OVERRIDE_HOLD_S.
+
+    Web commands are never blocked. Each web stop restarts the hold. The first web command
+    after the hold clears the latch; the agent is allowed again once the hold has passed.
+    Agent stops are always allowed.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._since = None           # monotonic time of the latching web stop
+
+    def note(self, source, direction):
+        if source != "web":
+            return
+        with self._lock:
+            now = time.monotonic()
+            if direction == "stop":
+                self._since = now
+            elif self._since is not None and now - self._since >= config.OVERRIDE_HOLD_S:
+                self._since = None
+
+    def remaining_s(self):
+        with self._lock:
+            if self._since is None:
+                return 0.0
+            return max(0.0, config.OVERRIDE_HOLD_S - (time.monotonic() - self._since))
+
+    def active(self):
+        return self.remaining_s() > 0
+
+    def blocks(self, source, direction):
+        return source != "web" and direction != "stop" and self.active()
+
+    def clear(self):
+        with self._lock:
+            self._since = None
+
+
+override = HumanOverride()
+
+
+def request_source(header_value):
+    """'web' or 'agent'. Missing or unknown counts as agent (the restricted side)."""
+    return "web" if (header_value or "").strip().lower() == "web" else "agent"
 
 
 @app.on_event("startup")
@@ -62,9 +111,14 @@ def index():
 
 
 @app.post("/api/drive")
-def drive(cmd: DriveCommand):
+def drive(cmd: DriveCommand, x_robot_source: str | None = Header(default=None)):
+    """Drive command. Header X-Robot-Source: web (drive page) or agent (MCP server)."""
+    source = request_source(x_robot_source)
+    if override.blocks(source, cmd.direction):
+        raise HTTPException(status_code=409, detail="human override")
+    override.note(source, cmd.direction)
     ok = hw["motors"].drive(cmd.direction)
-    return {"ok": ok, "direction": cmd.direction, "blocked": hw["motors"].blocked}
+    return {"ok": ok, "direction": cmd.direction, "blocked": hw["motors"].blocked, "source": source}
 
 
 @app.post("/api/look")
@@ -92,6 +146,11 @@ def status():
         "rear_clear": sensors.is_clear("rear", config.REAR_STOP_CM) if sensors else None,
         "rear_stop_cm": config.REAR_STOP_CM,
         "watchdog_timeout_s": config.WATCHDOG_TIMEOUT_S,
+        "override": {
+            "active": override.active(),
+            "remaining_s": round(override.remaining_s(), 2),
+            "hold_s": config.OVERRIDE_HOLD_S,
+        },
         "camera": hw["camera"].available,
         "camera_source": config.CAMERA_SOURCE,
         "pan_tilt": getattr(hw["camera"], "pan_tilt", None) is not None,
