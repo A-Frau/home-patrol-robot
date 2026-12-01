@@ -5,3 +5,5 @@ gpiozero
 # Tapo C210 camera (optional)
 opencv-python
 onvif-zeep
+# Agent MCP server (phase 5), API of the 2.x SDK
+mcp>=2.3,<3

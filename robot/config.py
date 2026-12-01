@@ -119,6 +119,18 @@ TAPO_TILT_INVERTED = os.environ.get("TAPO_TILT_INVERTED", "").strip().lower() in
 # install places (see robot/tapo.py find_wsdl_dir).
 TAPO_WSDL_DIR = os.environ.get("TAPO_WSDL_DIR", "")
 
+# --- Agent (MCP server, agent/mcp_server.py) ---
+# One drive tool call moves at most this long, then the robot stops by itself
+AGENT_MAX_DRIVE_S = 2.0
+# While a drive tool runs, the command is re-sent this often (must be well below
+# WATCHDOG_TIMEOUT_S): if the MCP server hangs or dies, the watchdog stops the motors
+AGENT_HEARTBEAT_S = 0.2
+_REPO = Path(__file__).resolve().parent.parent
+# Every tool call is appended here as one JSON line (timestamp, tool, arguments, result)
+AGENT_LOG_FILE = os.environ.get("AGENT_LOG_FILE", str(_REPO / "logs" / "agent_tools.jsonl"))
+# Photos from take_photo, named by timestamp
+PHOTO_DIR = os.environ.get("PHOTO_DIR", str(_REPO / "photos"))
+
 # --- Web server ---
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 8000
