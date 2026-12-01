@@ -1,5 +1,6 @@
 // Front sensor bracket (Sensorhalter vorne) + later front bumper (Stossfänger)
-// Holds 3x HC-SR04 at 0 deg and +-30 deg, low at the front, under the base level.
+// Holds 3x HC-SR04 at 0 deg and +-30 deg, low at the front, under the base level,
+// tilted `tilt` deg up (like the rear one) so the beam misses the floor.
 //
 // Same coordinates as cad/base_tile.scad: X = length, +X = FRONT, Y = left, Z = up,
 // base underside at z = 0, base top at z = 4, ribs down to z = -6.
@@ -27,6 +28,8 @@ show_ghosts = true;
 clr = 0.2;
 
 /* [Layout] */
+// Beam tilt up from horizontal (deg), pivot at the pod front face centre
+tilt = 5;
 shelf_t = 10;
 // Centre pod front face x; side pods front-face centre [x, |y|] and angle
 center_x = 175;
@@ -81,11 +84,15 @@ pod_z = -shelf_t - us_half_v[1];
 pods = [[center_x, 0, 0], [side_pos[0], side_pos[1], side_angle], [side_pos[0], -side_pos[1], -side_angle]];
 
 function rot(p, a) = [p[0] * cos(a) - p[1] * sin(a), p[0] * sin(a) + p[1] * cos(a)];
-function pod_pt(pod, local) = [pod[0], pod[1]] + rot(local, pod[2]);
-function pod_corners(pod) = [for (x = [-us_depth_v, 0], y = [-1, 1]) pod_pt(pod, [x, y * us_half_v[0]])];
-function pod_back(pod) = [for (y = [-1, 1]) pod_pt(pod, [-us_depth_v, y * us_half_v[0]])];
-// In-place header slot corners (where the Dupont plugs stand up)
-function hdr_corners(pod) = [for (x = us_hdr_v, y = [-8, 8]) pod_pt(pod, [x, y])];
+// pod-local [x, y, z] -> world [x, y] (tilt up about local y, then turn about z)
+function tilt_x(l) = l[0] * cos(tilt) - l[2] * sin(tilt);
+function pod_pt3(pod, l) = [pod[0], pod[1]] + rot([tilt_x(l), l[1]], pod[2]);
+function pod_corners(pod) = [for (x = [-us_depth_v, 0], y = [-1, 1], z = [-1, 1])
+    pod_pt3(pod, [x, y * us_half_v[0], z * us_half_v[1]])];
+function pod_back(pod) = [for (y = [-1, 1], z = [-1, 1]) pod_pt3(pod, [-us_depth_v, y * us_half_v[0], z * us_half_v[1]])];
+// In-place header slot corners, from the pod top up to the shelf top (the slot leans with the tilt)
+function hdr_corners(pod) = [for (x = us_hdr_v, y = [-8, 8], z = [us_half_v[1], us_half_v[1] + shelf_t + 1])
+    pod_pt3(pod, [x, y, z])];
 function in_rect(p, r, m) = p[0] > r[0] - m && p[0] < r[2] + m && p[1] > r[1] - m && p[1] < r[3] + m;
 
 all_corners = [for (p = pods) each pod_corners(p)];
@@ -97,24 +104,28 @@ for (p = pods, c = pod_corners(p), r = foot_rects)
     assert(!(in_rect(c, r, 2)), "a sensor pod hits a front motor mount");
 for (p = pods, c = hdr_corners(p)) assert(c[0] > L2 + 0.5, "a header slot is under the base (no room for the plugs)");
 assert(max_y < W2 + wheel_gap - 8, "a side pod is too close to the wheel");
-// pods must not overlap each other (centre pod vs side pod inner back corner)
-assert(pod_back(pods[1])[0][1] > us_half_v[0] + 2, "side pod overlaps the centre pod");
+// pods must not overlap each other (centre pod vs side pod)
+assert(min([for (c = pod_corners(pods[1])) c[1]]) > max([for (c = pod_corners(pods[0])) c[1]]) + 2,
+       "side pod overlaps the centre pod");
+// tilted pods must stay under the shelf
+assert(us_half_v[1] * cos(tilt) <= us_half_v[1] && tilt >= 0, "pod top rises into the shelf (tilt must be >= 0)");
 
 sensor_h = underside_h + pod_z;
 echo(str("Front bracket: shelf ", shelf_t, " mm, pods ", 2 * us_half_v[0], " x ", 2 * us_half_v[1], " x ", us_depth_v,
-         " mm (depth). Sensors 0 / +-", side_angle, " deg, centre ", sensor_h, " mm above the floor, lowest point ",
-         underside_h + pod_z - us_half_v[1], " mm"));
+         " mm (depth). Sensors 0 / +-", side_angle, " deg, tilted ", tilt, " deg up, centre ", sensor_h,
+         " mm above the floor (beam centre ", sensor_h + 1000 * tan(tilt), " mm at 1 m), lowest point ",
+         underside_h + pod_z - us_depth_v * sin(tilt) - us_half_v[1] * cos(tilt), " mm"));
 echo(str("Front reaches x = ", front_x, " (base edge ", L2, ", wheels ", axle_x + wheel_d / 2, "); width +-", max_y,
          " (wheels from +-", W2 + wheel_gap, ")"));
 echo(str("Screws: 4x M3 x 16 (sensor holes), camera 2x M3 x 20 through base + shelf; nut traps under the shelf"));
 
 // ---------------------------------------------------------------- shapes
-module pod_place(p) { translate([p[0], p[1], pod_z]) rotate([0, 0, p[2]]) children(); }
+module pod_place(p) { translate([p[0], p[1], pod_z]) rotate([0, 0, p[2]]) rotate([0, -tilt, 0]) children(); }
 
 module outline() {
     difference() {
         union() {
-            for (p = pods) polygon([for (i = [0, 1, 3, 2]) pod_corners(p)[i]]);
+            for (p = pods) hull() for (c = pod_corners(p)) translate(c) square(0.01, center = true);
             hull() {
                 for (h = concat(front_sensor_holes, camera_holes)) translate(h) circle(r = pad_r);
                 for (p = pods) for (c = pod_back(p)) translate(c) square(0.01, center = true);
@@ -135,7 +146,12 @@ module bracket() {
     difference() {
         union() {
             translate([0, 0, -shelf_t]) linear_extrude(shelf_t) outline();
-            for (p = pods) pod_place(p) us_pod_outer(clr);
+            // pods, joined to the shelf (the tilt lowers the pod back)
+            for (p = pods) hull() {
+                pod_place(p) us_pod_outer(clr);
+                translate([0, 0, -shelf_t]) linear_extrude(1)
+                    hull() for (c = pod_corners(p)) translate(c) square(0.01, center = true);
+            }
         }
         grooves();
         // print pose has -Z up: teardrop tips point to -Z

@@ -4,10 +4,15 @@
 // base top at z = 4.
 //
 // A foot on the base top at the camera holes (142, +-8); a carrier plate at the base
-// front edge, tilted `tilt` deg down. The board sits on 4 bosses (M2 self-tapping) so the
-// 15-pin connector on its back has room; the ribbon goes down and back through a slot in
-// the plate, then along the base and up through the deck's front cable slot to the Pi
-// (about 30 cm ribbon needed).
+// front edge, tilted `tilt` deg down. The board snaps into a pocket, no screws:
+//   - 2 back-stop rails behind the board's side edges (upper part, clear of the 15-pin
+//     connector at the bottom of the board's back), leaving `back_gap` for the connector
+//   - 2 side clips with a ramped lip over the board's front edge: press the board in
+//     straight from the front until it clicks; spread the clips to take it out
+//   - small ledges on the clips above and below the board (in the board's own plane, so
+//     they do not block pushing it in) stop it sliding up or down
+// The ribbon goes down and back through a slot in the plate, then along the base and up
+// through the deck's front cable slot to the Pi (about 30 cm ribbon needed).
 //   - 2x M3 x 20 from the top: foot + base + front sensor bracket shelf, nuts in the
 //     bracket's traps (cad/sensor_bracket_front.scad). Without the bracket: M3 x 10 + nut.
 //   - The front sensors hang under the base level, the camera sits above it: no blocking.
@@ -20,8 +25,8 @@ print_pose = false;
 show_ghosts = true;
 
 /* [Clearance] */
-// M2 pilot hole for self-tapping screws into PETG (tolerance test pending)
-m2_pilot_d = 1.7;
+// Total clearance around the board in the pocket (tolerance test pending)
+clr = 0.2;
 // M3 clearance hole
 m3_d = 3.4;
 
@@ -29,14 +34,19 @@ m3_d = 3.4;
 // Down tilt (deg), 0 = straight ahead
 tilt = 10;
 cam_board = [25, 24];          // width (Y) x height
-cam_holes = [21, 12.5];        // hole spacing, width x height
-// Top hole row below the board top edge, lens centre below the top edge
-cam_hole_top = 2;
+cam_board_t = 1.0;             // PCB thickness (measure)
+// Lens centre below the board top edge
 cam_lens_top = 9.5;
 // Board bottom edge above the plate bottom (room for the ribbon bend)
 cam_board_lift = 7;
-boss_d = 4.5;
-boss_h = 3.5;                  // gap behind the board for the connector
+back_gap = 3.5;                // board back to plate: room for the connector
+connector_h = 6;               // keep the rails above this band at the board bottom
+rail_w = 2;
+clip_t = 1.2;                  // thin, so the clip flexes (PETG)
+clip_lip = 0.6;                // lip over the board front edge
+clip_lip_len = 1.5;            // ramp length
+ledge_w = 2;
+ledge_t = 1.2;
 ribbon_slot = [19, 3.5];       // width x height, 15-pin ribbon is 16 mm wide
 
 /* [Mount] */
@@ -61,7 +71,7 @@ foot_x0 = plate_x - foot[0];
 z0 = base_top + foot[2];
 
 // lens centre in the plate frame (plate front face, z' up) -> world
-lens_local = [boss_h + 1, 0, cam_board_lift + cam_board[1] - cam_lens_top];
+lens_local = [back_gap + cam_board_t, 0, cam_board_lift + cam_board[1] - cam_lens_top];
 function to_world(p) = [plate_x + p[0] * cos(tilt) + p[2] * sin(tilt), p[1], z0 - p[0] * sin(tilt) + p[2] * cos(tilt)];
 lens = to_world(lens_local);
 
@@ -77,13 +87,34 @@ echo(str("Lower picture edge passes the bracket front at z = ", z_at_bracket, " 
 assert(camera_holes[0][0] > foot_x0 + 3 && camera_holes[0][0] < plate_x - plate_t - 3, "camera holes outside the foot");
 echo(str("Camera: tilt ", tilt, " deg down, lens centre at x = ", lens[0], ", z = ", lens[2], " (",
          lens[2] + underside_h, " mm above the floor)"));
-echo(str("Board ", cam_board, " on 4x M2 bosses ", cam_holes, ", ribbon slot ", ribbon_slot));
+echo(str("Board ", cam_board, " x ", cam_board_t, " snaps in (2 clips, lip ", clip_lip, " mm), ", back_gap,
+         " mm gap behind it, ribbon slot ", ribbon_slot));
 
 // plate frame: origin at the bottom of the plate front face, x forward (normal), z up the plate
 module plate_frame() { translate([plate_x, 0, z0]) rotate([0, tilt, 0]) children(); }
 
-function hole_pos() = [for (sy = [-1, 1], r = [0, 1])
-    [sy * cam_holes[0] / 2, cam_board_lift + cam_board[1] - cam_hole_top - r * cam_holes[1]]];
+bw = cam_board[0] / 2 + clr / 2;       // pocket half width
+bz = [cam_board_lift, cam_board_lift + cam_board[1] + clr];   // pocket bottom / top (z')
+front = back_gap + cam_board_t + clr;  // board front face (x')
+assert(bw + clip_t <= plate_w / 2, "clips stick out past the plate");
+assert(bz[1] + ledge_t <= plate_h, "top ledge above the plate");
+assert(cam_board_lift - ribbon_slot[1] - 0.5 > 0, "ribbon slot below the plate");
+
+// snap pocket, in the plate frame
+module pocket() {
+    for (s = [-1, 1]) {
+        // back-stop rail (upper part only, the connector sits at the bottom)
+        translate([0, s > 0 ? bw - rail_w : -bw, bz[0] + connector_h]) cube([back_gap, rail_w, bz[1] - bz[0] - connector_h + ledge_t]);
+        // clip wall
+        translate([0, s > 0 ? bw : -bw - clip_t, bz[0] - ledge_t]) cube([front + clip_lip_len, clip_t, bz[1] - bz[0] + 2 * ledge_t]);
+        // ramped lip (flat back face holds the board, ramp at the front)
+        translate([0, 0, bz[0] - ledge_t]) linear_extrude(bz[1] - bz[0] + 2 * ledge_t)
+            polygon([[front, s * bw], [front, s * (bw - clip_lip)], [front + clip_lip_len, s * bw]]);
+        // ledges below and above the board, in the board plane
+        for (z = [bz[0] - ledge_t, bz[1]])
+            translate([back_gap, s > 0 ? bw - ledge_w : -bw, z]) cube([cam_board_t + clr, ledge_w, ledge_t]);
+    }
+}
 
 module mount() {
     difference() {
@@ -92,7 +123,7 @@ module mount() {
             translate([foot_x0, -foot[1] / 2, base_top]) cube([foot[0], foot[1], foot[2]]);
             plate_frame() {
                 translate([-plate_t, -plate_w / 2, 0]) cube([plate_t, plate_w, plate_h]);
-                for (h = hole_pos()) translate([0, h[0], h[1]]) rotate([0, 90, 0]) cylinder(d = boss_d, h = boss_h);
+                pocket();
             }
             // gussets: foot to plate back, at both sides
             for (s = [-1, 1]) hull() {
@@ -109,9 +140,6 @@ module mount() {
         // M3 holes in the foot
         for (h = camera_holes) translate([h[0], h[1], base_top - 1]) cylinder(d = m3_d, h = foot[2] + 2);
         plate_frame() {
-            // M2 pilot holes through bosses and plate
-            for (h = hole_pos()) translate([-plate_t - 1, h[0], h[1]]) rotate([0, 90, 0])
-                cylinder(d = m2_pilot_d, h = plate_t + boss_h + 2);
             // ribbon slot just under the board bottom edge
             translate([-plate_t - 1, -ribbon_slot[0] / 2, cam_board_lift - ribbon_slot[1] - 0.5])
                 cube([plate_t + 2, ribbon_slot[0], ribbon_slot[1]]);
@@ -123,6 +151,6 @@ if (print_pose) translate([0, 0, -base_top]) mount();
 else color("Orange") mount();
 if (show_ghosts && !print_pose) %plate_frame() {
     // camera board and lens
-    translate([boss_h, -cam_board[0] / 2, cam_board_lift]) cube([1, cam_board[0], cam_board[1]]);
-    translate([boss_h + 1, 0, lens_local[2]]) rotate([0, 90, 0]) cylinder(d = 8, h = 5);
+    translate([back_gap, -cam_board[0] / 2, cam_board_lift]) cube([cam_board_t, cam_board[0], cam_board[1]]);
+    translate([back_gap + cam_board_t, 0, lens_local[2]]) rotate([0, 90, 0]) cylinder(d = 8, h = 5);
 }

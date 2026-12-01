@@ -27,7 +27,7 @@ clr = 0.2;
 tilt = 5;
 shelf_t = 10;
 // Pod front face centre x (behind the base edge)
-pod_x = -170;
+pod_x = -172;
 pad_r = 5.5;
 nut_af = 5.5;
 nut_trap_h = 3;
@@ -57,8 +57,10 @@ W2 = base_w / 2;
 pod_z = -shelf_t - us_half_v[1] - 0.5;   // 0.5 extra: the tilted top corner stays under the shelf
 
 // ---------------------------------------------------------------- checks + echo
-// pod faces -X: local x -> world -x. Header slot (in place) at world x = pod_x - us_hdr_v
-assert(pod_x - us_hdr_v[0] < -L2 - 0.5, "header slot is under the base (no room for the plugs)");
+// pod faces -X and is tilted: local [x, z] -> world x = pod_x - x cos(tilt) + z sin(tilt).
+// The header slot leans towards the base with the tilt: check it up to the shelf top.
+for (x = us_hdr_v, z = [us_half_v[1], us_half_v[1] + shelf_t + 1])
+    assert(pod_x - x * cos(tilt) + z * sin(tilt) < -L2 - 0.5, "header slot is under the base (no room for the plugs)");
 assert(len(rear_sensor_holes) == 2);
 beam_h = underside_h + pod_z;
 echo(str("Rear holder: sensor centre ", beam_h, " mm above the floor, tilted ", tilt, " deg up; beam centre reaches ",
