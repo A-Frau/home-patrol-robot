@@ -1,9 +1,13 @@
 # Laptop development only (mock mode). On the Pi use setup/install.sh.
 fastapi
 uvicorn
+# WebSocket for the joystick page (/joystick)
+websockets
 gpiozero
 # Tapo C210 camera (optional)
 opencv-python
 onvif-zeep
 # Agent MCP server (phase 5), API of the 2.x SDK
 mcp>=2.3,<3
+# Home Assistant MQTT bridge (ha/mqtt_bridge.py); 1.6 (apt on Bookworm) and 2.x both work
+paho-mqtt

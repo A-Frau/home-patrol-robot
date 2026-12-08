@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Patrol Robot · Joystick</title>
+<style>
+  :root { --bg: #f4f4f2; --fg: #1d1d1b; --pad: #ffffff; --line: #d6d6d0; --accent: #2f6f4f; --stop: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --fg: #ececea; --pad: #252523; --line: #3a3a37; --accent: #6fbf8f; --stop: #ef6b62; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; padding: 12px; background: var(--bg); color: var(--fg);
+         font: 15px/1.4 system-ui, sans-serif; max-width: 520px; margin-inline: auto;
+         display: flex; flex-direction: column; gap: 12px; overscroll-behavior: none; }
+  .video { aspect-ratio: 4 / 3; background: #000; border-radius: 12px; overflow: hidden;
+           display: grid; place-items: center; color: #aaa; flex: none; }
+  .video img { width: 100%; height: 100%; object-fit: cover; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .row label { font-size: 14px; opacity: 0.8; }
+  .row input { flex: 1; }
+  #stop { height: 48px; padding: 0 22px; border-radius: 12px; border: 1px solid var(--stop);
+          background: transparent; color: var(--stop); font-weight: 600; font-size: 16px; }
+  .stick { position: relative; width: min(72vw, 260px); aspect-ratio: 1; margin: 4px auto;
+           border-radius: 50%; background: var(--pad); border: 1px solid var(--line);
+           touch-action: none; user-select: none; -webkit-user-select: none; flex: none; }
+  .stick::before, .stick::after { content: ""; position: absolute; background: var(--line); }
+  .stick::before { left: 50%; top: 10%; bottom: 10%; width: 1px; }
+  .stick::after { top: 50%; left: 10%; right: 10%; height: 1px; }
+  .knob { position: absolute; left: 50%; top: 50%; width: 34%; aspect-ratio: 1; border-radius: 50%;
+          background: var(--accent); transform: translate(-50%, -50%); z-index: 1;
+          box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
+  .stick.active .knob { transition: none; }
+  .stick:not(.active) .knob { transition: transform 0.12s ease-out; }
+  .status { font-size: 14px; opacity: 0.8; min-height: 1.4em; }
+  .status.warn { color: var(--stop); opacity: 1; }
+</style>
+</head>
+<body>
+<div class="video" id="video"><img src="/stream.mjpg" alt="Camera stream" id="stream"></div>
+
+<div class="stick" id="stick" aria-label="Joystick: drag to drive"><div class="knob" id="knob"></div></div>
+
+<div class="row">
+  <label for="speed">Speed</label>
+  <input type="range" id="speed" min="20" max="100" value="60">
+  <button id="stop">STOP</button>
+</div>
+<div class="status" id="status">Connecting…</div>
+
+<script>
+  // Drag the knob to drive: up/down = speed, left/right = turn.
+  // While the stick is held the position is sent 20 times a second over a WebSocket
+  // (the robot's watchdog stops the motors if messages stop for 1 s).
+  // Let go = stop at once. Starting is smoothed (ramp) so the robot does not jerk.
+  const SEND_MS = 50;          // 20 messages per second
+  const RAMP = 0.12;           // max change per message (~0.4 s from 0 to full)
+
+  const stick = document.getElementById("stick");
+  const knob = document.getElementById("knob");
+  const speed = document.getElementById("speed");
+  const statusEl = document.getElementById("status");
+
+  let ws = null, connected = false, held = false;
+  let target = { x: 0, y: 0 }, current = { x: 0, y: 0 };
+  let lastReply = null;
+
+  speed.value = localStorage.getItem("robotSpeed") || speed.value;
+  speed.addEventListener("input", () => localStorage.setItem("robotSpeed", speed.value));
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws/drive`);
+    ws.onopen = () => { connected = true; showStatus(); };
+    ws.onmessage = e => { lastReply = JSON.parse(e.data); showStatus(); };
+    ws.onclose = () => { connected = false; showStatus(); setTimeout(connect, 1000); };
+    ws.onerror = () => ws.close();
+  }
+
+  function send(x, y) {
+    if (connected && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ x, y }));
+  }
+
+  function step(from, to) {
+    // ramp up smoothly, but slowing down / stopping is never delayed
+    const same = Math.sign(to) * Math.sign(from);
+    if (same < 0) return 0;                                  // direction change: via zero
+    if (Math.abs(to) <= Math.abs(from)) return to;           // slowing down: at once
+    return from + Math.max(-RAMP, Math.min(RAMP, to - from)); // speeding up: ramp
+  }
+
+  setInterval(() => {
+    if (!held) return;
+    const scale = speed.value / 100;
+    current.x = step(current.x, target.x * scale);
+    current.y = step(current.y, target.y * scale);
+    send(+current.x.toFixed(3), +current.y.toFixed(3));
+  }, SEND_MS);
+
+  function moveKnob(e) {
+    const r = stick.getBoundingClientRect();
+    const radius = r.width / 2;
+    let dx = (e.clientX - r.left - radius) / radius;
+    let dy = (e.clientY - r.top - radius) / radius;
+    const len = Math.hypot(dx, dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    target = { x: dx, y: -dy };          // screen y points down, forward is up
+    const max = radius * 0.66;
+    knob.style.transform = `translate(calc(-50% + ${dx * max}px), calc(-50% + ${dy * max}px))`;
+  }
+
+  function release() {
+    held = false;
+    stick.classList.remove("active");
+    knob.style.transform = "translate(-50%, -50%)";
+    target = { x: 0, y: 0 }; current = { x: 0, y: 0 };
+    send(0, 0);
+  }
+
+  stick.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    stick.setPointerCapture(e.pointerId);
+    held = true;
+    stick.classList.add("active");
+    moveKnob(e);
+  });
+  stick.addEventListener("pointermove", e => { if (held) moveKnob(e); });
+  stick.addEventListener("pointerup", release);
+  stick.addEventListener("pointercancel", release);
+  stick.addEventListener("contextmenu", e => e.preventDefault());
+  document.getElementById("stop").addEventListener("click", release);
+
+  // Keyboard on a laptop: arrow keys / WASD
+  const keys = new Set();
+  const keyMap = { ArrowUp: [0, 1], KeyW: [0, 1], ArrowDown: [0, -1], KeyS: [0, -1],
+                   ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0] };
+  function fromKeys() {
+    let x = 0, y = 0;
+    keys.forEach(k => { x += keyMap[k][0]; y += keyMap[k][1]; });
+    if (!keys.size) return release();
+    held = true;
+    target = { x: Math.max(-1, Math.min(1, x)), y: Math.max(-1, Math.min(1, y)) };
+  }
+  document.addEventListener("keydown", e => { if (keyMap[e.code] && !e.repeat) { keys.add(e.code); fromKeys(); } });
+  document.addEventListener("keyup", e => { if (keyMap[e.code]) { keys.delete(e.code); fromKeys(); } });
+
+  // Stop when the page is hidden (phone locked, app switched, HA tab changed)
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { keys.clear(); release(); } });
+  window.addEventListener("blur", () => { keys.clear(); release(); });
+
+  document.getElementById("stream").addEventListener("error", () => {
+    document.getElementById("video").textContent = "No camera";
+  });
+
+  function showStatus() {
+    statusEl.classList.remove("warn");
+    if (!connected) { statusEl.textContent = "No connection, retrying…"; statusEl.classList.add("warn"); return; }
+    if (lastReply && lastReply.blocked) {
+      statusEl.textContent = `Blocked: ${lastReply.blocked}`; statusEl.classList.add("warn"); return;
+    }
+    const moving = lastReply && (lastReply.left || lastReply.right);
+    statusEl.textContent = moving
+      ? `Driving · left ${Math.round(lastReply.left * 100)} % · right ${Math.round(lastReply.right * 100)} %`
+      : "Ready";
+  }
+
+  connect();
+</script>
+</body>
+</html>

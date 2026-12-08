@@ -1,0 +1,16 @@
+# Robot web app (drive page, joystick, API). Starts at boot, restarts if it crashes.
+# Install: see docs/home-assistant.md, "Run at boot". Replace USER with your Pi user name.
+[Unit]
+Description=Patrol robot web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/home-patrol-robot
+ExecStart=/usr/bin/python3 -m robot.web.app
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

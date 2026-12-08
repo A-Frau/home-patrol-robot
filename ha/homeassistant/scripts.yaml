@@ -1,0 +1,74 @@
+# Home Assistant scripts for the patrol robot.
+# Paste into scripts.yaml in the HA config folder (File editor / Studio Code Server add-on),
+# or create each one in Settings > Automations & scenes > Scripts > "Edit in YAML".
+# Then: Settings > Voice assistants > Expose > expose these 3 scripts, so the AI agent can
+# call them as tools. The "description" and the field descriptions are what the LLM reads.
+#
+# Topic "patrolbot/cmd" = MQTT_BASE_TOPIC + "/cmd" (change both if you renamed it).
+
+robot_drive:
+  alias: Robot drive
+  icon: mdi:robot-mower
+  description: >-
+    Drive the home patrol robot (a small wheeled robot with a camera) for a short time,
+    then it stops by itself. Use for "move the robot forward", "turn the robot left" and
+    similar. left and right turn on the spot. The robot refuses to reverse when something
+    is behind it and ignores commands while a person drives it with the joystick.
+  mode: restart
+  fields:
+    direction:
+      name: Direction
+      description: "forward, backward, left (turn left on the spot) or right (turn right on the spot)"
+      required: true
+      selector:
+        select:
+          options: [forward, backward, left, right]
+    seconds:
+      name: Seconds
+      description: "How long to drive, 0.5 to 3 seconds. Use 1 unless asked for more."
+      default: 1
+      selector:
+        number:
+          min: 0.5
+          max: 3
+          step: 0.5
+          unit_of_measurement: s
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: patrolbot/cmd
+        payload: >-
+          {{ {"action": "drive", "direction": direction,
+              "seconds": [[seconds | float(1), 0.5] | max, 3] | min} | to_json }}
+
+robot_stop:
+  alias: Robot stop
+  icon: mdi:stop-circle
+  description: Stop the home patrol robot immediately.
+  mode: queued
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: patrolbot/cmd
+        payload: '{"action": "stop"}'
+
+robot_look:
+  alias: Robot camera look
+  icon: mdi:cctv
+  description: >-
+    Turn the patrol robot's camera one small step (pan/tilt). The robot itself does not
+    move. Only works when the robot uses the Tapo camera.
+  mode: queued
+  fields:
+    direction:
+      name: Direction
+      description: "left, right, up or down"
+      required: true
+      selector:
+        select:
+          options: [left, right, up, down]
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: patrolbot/cmd
+        payload: '{{ {"action": "look", "direction": direction} | to_json }}'

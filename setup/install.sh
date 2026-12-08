@@ -6,6 +6,8 @@ set -euo pipefail
 
 sudo apt update
 sudo apt install -y git python3-gpiozero python3-lgpio python3-fastapi python3-uvicorn
+# WebSocket support for the joystick page, MQTT for the Home Assistant bridge
+sudo apt install -y python3-websockets python3-paho-mqtt
 sudo apt install -y --no-install-recommends python3-picamera2
 
 # Tapo C210: OpenCV for RTSP video, zeep + lxml for ONVIF pan/tilt

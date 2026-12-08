@@ -47,6 +47,12 @@ RIGHT_INVERTED = False
 DRIVE_SPEED = 0.6
 TURN_SPEED = 0.45
 
+# Joystick page (/joystick): fastest wheel speed, centre dead zone, how strongly
+# a sideways push turns (1.0 = full push sideways spins on the spot at full speed)
+JOYSTICK_MAX_SPEED = 0.8
+JOYSTICK_DEADZONE = 0.08
+JOYSTICK_TURN_GAIN = 0.7
+
 # Safety: stop motors if no drive command arrives within this time
 WATCHDOG_TIMEOUT_S = 1.0
 
@@ -141,6 +147,27 @@ _REPO = Path(__file__).resolve().parent.parent
 AGENT_LOG_FILE = os.environ.get("AGENT_LOG_FILE", str(_REPO / "logs" / "agent_tools.jsonl"))
 # Photos from take_photo, saved where the MCP server runs, named by timestamp
 PHOTO_DIR = os.environ.get("PHOTO_DIR", str(_REPO / "photos"))
+
+# --- Home Assistant MQTT bridge (ha/mqtt_bridge.py) ---
+# Broker = the Mosquitto add-on in Home Assistant (user/password: an HA user made for MQTT)
+MQTT_HOST = os.environ.get("MQTT_HOST", "homeassistant.local")
+MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+MQTT_USER = os.environ.get("MQTT_USER", "")
+MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
+# Topic root for this robot and its id in Home Assistant (change both for a 2nd robot)
+MQTT_BASE_TOPIC = os.environ.get("MQTT_BASE_TOPIC", "patrolbot")
+MQTT_DEVICE_ID = os.environ.get("MQTT_DEVICE_ID", "patrol_robot")
+MQTT_DISCOVERY_PREFIX = os.environ.get("MQTT_DISCOVERY_PREFIX", "homeassistant")
+# How often the bridge reads /api/status and publishes the sensors
+MQTT_STATUS_INTERVAL_S = 2.0
+# One HA button press / voice command drives this long (seconds); the command topic
+# accepts up to MQTT_MAX_DRIVE_S. Re-sent every AGENT_HEARTBEAT_S like the MCP server.
+MQTT_BUTTON_DRIVE_S = 1.0
+MQTT_MAX_DRIVE_S = 3.0
+# Front distance below this = "obstacle" binary sensor on (front, front_left, front_right)
+MQTT_OBSTACLE_CM = 30.0
+# URL of the joystick page as Home Assistant should open it (for the device page link)
+ROBOT_PUBLIC_URL = os.environ.get("ROBOT_PUBLIC_URL", ROBOT_URL)
 
 # --- Web server ---
 WEB_HOST = "0.0.0.0"

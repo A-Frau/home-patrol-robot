@@ -1,0 +1,33 @@
+# Fixed voice commands, handled by Home Assistant itself (no LLM): instant and always the
+# same. Copy this file to <HA config>/custom_sentences/en/patrol_robot.yaml and add the
+# intent_script block from intent_script.yaml to configuration.yaml, then restart HA.
+# With "Prefer handling commands locally" on in the voice assistant, these run first and
+# everything else goes to the AI agent.
+language: "en"
+intents:
+  RobotStop:
+    data:
+      - sentences:
+          - "(stop|halt) [the] robot"
+          - "robot (stop|halt)"
+  RobotDrive:
+    data:
+      - sentences:
+          - "robot [drive|go|move] {direction}"
+          - "(drive|move) [the] robot {direction}"
+  RobotTurn:
+    data:
+      - sentences:
+          - "robot turn {turn}"
+          - "turn [the] robot {turn}"
+lists:
+  direction:
+    values:
+      - in: "(forward|forwards|ahead)"
+        out: "forward"
+      - in: "(back|backward|backwards)"
+        out: "backward"
+  turn:
+    values:
+      - "left"
+      - "right"

@@ -1,0 +1,53 @@
+# Dashboard card for the robot. In a dashboard: Edit > Add card > Manual, paste this.
+# Entity ids come from the device name "Patrol Robot"; check them on the device page
+# (Settings > Devices > MQTT > Patrol Robot) if HA named them differently.
+type: vertical-stack
+cards:
+  - type: picture-entity          # needs the MJPEG camera (docs/home-assistant.md, 1.5)
+    entity: camera.patrol_robot
+    camera_view: live
+    show_state: false
+  - type: grid
+    columns: 3
+    square: false
+    cards:
+      - type: button
+        show_name: false
+        show_icon: false
+        tap_action: {action: none}
+      - type: button
+        entity: button.patrol_robot_forward
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.patrol_robot_forward}}
+      - type: button
+        show_name: false
+        show_icon: false
+        tap_action: {action: none}
+      - type: button
+        entity: button.patrol_robot_turn_left
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.patrol_robot_turn_left}}
+      - type: button
+        entity: button.patrol_robot_stop
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.patrol_robot_stop}}
+      - type: button
+        entity: button.patrol_robot_turn_right
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.patrol_robot_turn_right}}
+      - type: button
+        show_name: false
+        show_icon: false
+        tap_action: {action: none}
+      - type: button
+        entity: button.patrol_robot_backward
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.patrol_robot_backward}}
+  - type: entities
+    entities:
+      - sensor.patrol_robot_state
+      - binary_sensor.patrol_robot_obstacle_ahead
+      - binary_sensor.patrol_robot_person_driving
+      - sensor.patrol_robot_last_command
+
+# Smooth driving: a second dashboard view with the joystick page.
+# Settings > Dashboards > Add dashboard > Webpage, URL: http://patrol-robot.local:8000/joystick
+# or this card in a view set to "Panel (single card)":
+#   type: iframe
+#   url: http://patrol-robot.local:8000/joystick
+#   aspect_ratio: 180%

@@ -1,0 +1,22 @@
+# Voice satellite (mic + speaker on the robot -> Home Assistant Assist).
+# See docs/home-assistant.md, part 3. Check the -D devices with arecord -L / aplay -L.
+[Unit]
+Description=Wyoming voice satellite
+Wants=network-online.target
+After=network-online.target sound.target
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/wyoming-satellite
+ExecStart=/home/USER/wyoming-satellite/script/run \
+  --name 'Patrol Robot' \
+  --uri 'tcp://0.0.0.0:10700' \
+  --mic-command 'arecord -D plughw:CARD=Device,DEV=0 -r 16000 -c 1 -f S16_LE -t raw' \
+  --snd-command 'aplay -D plughw:CARD=MAX98357A,DEV=0 -r 22050 -c 1 -f S16_LE -t raw' \
+  --awake-wav sounds/awake.wav \
+  --done-wav sounds/done.wav
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

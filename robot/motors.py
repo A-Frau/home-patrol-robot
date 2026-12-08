@@ -25,6 +25,26 @@ if config.MOCK_HARDWARE:
     Device.pin_factory = MockFactory(pin_class=MockPWMPin)
 
 
+def mix_joystick(x, y):
+    """Joystick (x, y) in -1..1 to (left, right) wheel speeds in -max..max.
+
+    Inside JOYSTICK_DEADZONE counts as 0 (a thumb never rests exactly in the centre).
+    Turning is scaled by JOYSTICK_TURN_GAIN so a small sideways push gives a gentle curve.
+    """
+    x = max(-1.0, min(1.0, float(x)))
+    y = max(-1.0, min(1.0, float(y)))
+    if abs(x) < config.JOYSTICK_DEADZONE:
+        x = 0.0
+    if abs(y) < config.JOYSTICK_DEADZONE:
+        y = 0.0
+    turn = x * config.JOYSTICK_TURN_GAIN
+    left, right = y + turn, y - turn
+    # keep the ratio between the sides when one side would go past full speed
+    biggest = max(1.0, abs(left), abs(right))
+    scale = config.JOYSTICK_MAX_SPEED / biggest
+    return round(left * scale, 3), round(right * scale, 3)
+
+
 class Motors:
     """Drive commands: forward, backward, left, right, stop.
 
@@ -45,6 +65,7 @@ class Motors:
         self._last_command = 0.0
         self._moving = False
         self._direction = "stop"
+        self._speeds = (0.0, 0.0)
         self.blocked = None          # reason the last command was refused, or None
         self._running = True
         self._watchdog = threading.Thread(target=self._watch, daemon=True)
@@ -53,6 +74,11 @@ class Motors:
     @property
     def moving(self):
         return self._moving
+
+    @property
+    def wheel_speeds(self):
+        """(left, right) as last set, -1..1, before LEFT/RIGHT_INVERTED."""
+        return self._speeds
 
     def drive(self, direction):
         """Run a drive command. Returns False (and stops) if the safety layer refuses it."""
@@ -75,6 +101,29 @@ class Motors:
             self._set(*speeds[direction])
             self._moving = direction != "stop"
             self._direction = direction
+            self.blocked = None
+            return True
+
+    def drive_analog(self, x, y):
+        """Joystick drive: x = turn (-1 left .. 1 right), y = speed (-1 back .. 1 forward).
+
+        Mixed to left/right wheel speeds (Panzerlenkung / tank mix) and scaled to
+        config.JOYSTICK_MAX_SPEED. Same safety layer as drive(): the watchdog needs a new
+        command within WATCHDOG_TIMEOUT_S, and reversing is refused when the rear is not clear.
+        Returns False (and stops) if the safety layer refuses it.
+        """
+        left, right = mix_joystick(x, y)
+        with self._lock:
+            self._last_command = time.monotonic()
+            reversing = left + right < 0
+            if reversing and not self._rear_clear():
+                self._halt()
+                self.blocked = "rear obstacle"
+                return False
+            self._set(left, right)
+            self._moving = left != 0 or right != 0
+            # "backward" makes the watchdog keep checking the rear while reversing
+            self._direction = "backward" if reversing else ("analog" if self._moving else "stop")
             self.blocked = None
             return True
 
@@ -101,6 +150,7 @@ class Motors:
         self._direction = "stop"
 
     def _set(self, left, right):
+        self._speeds = (left, right)
         if config.LEFT_INVERTED:
             left = -left
         if config.RIGHT_INVERTED:

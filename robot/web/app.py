@@ -4,14 +4,16 @@ Run on the Pi:      python3 -m robot.web.app
 Run on a laptop:    ROBOT_MOCK=1 python3 -m robot.web.app
 With the Tapo C210: CAMERA_SOURCE=tapo (and TAPO_* in .env), see docs/tapo-c210.md
 Then open http://<pi-hostname>.local:8000 on the phone.
+Joystick page (smooth driving, also for a Home Assistant dashboard): /joystick
 """
 
+import json
 import threading
 import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -21,6 +23,7 @@ from robot.motors import Motors
 from robot.sensors import Sensors
 
 INDEX_PAGE = Path(__file__).parent / "templates" / "index.html"
+JOYSTICK_PAGE = Path(__file__).parent / "templates" / "joystick.html"
 # Placeholder for /api/photo in mock mode without a camera
 MOCK_PHOTO = Path(__file__).parent / "mock_photo.jpg"
 
@@ -66,9 +69,15 @@ class HumanOverride:
 override = HumanOverride()
 
 
+SOURCES = ("web", "agent", "ha")
+
+
 def request_source(header_value):
-    """'web' or 'agent'. Missing or unknown counts as agent (the restricted side)."""
-    return "web" if (header_value or "").strip().lower() == "web" else "agent"
+    """'web' (a person on the drive or joystick page), 'agent' (MCP server) or 'ha'
+    (Home Assistant MQTT bridge: buttons, scripts, voice/LLM). Only 'web' starts the human
+    override; 'agent' and 'ha' are both blocked by it. Missing or unknown counts as agent."""
+    value = (header_value or "").strip().lower()
+    return value if value in SOURCES else "agent"
 
 
 @app.on_event("startup")
@@ -106,6 +115,11 @@ def index():
     return FileResponse(INDEX_PAGE)
 
 
+@app.get("/joystick")
+def joystick():
+    return FileResponse(JOYSTICK_PAGE)
+
+
 @app.post("/api/drive")
 def drive(cmd: DriveCommand, x_robot_source: str | None = Header(default=None)):
     """Drive command. Header X-Robot-Source: web (drive page) or agent (MCP server)."""
@@ -115,6 +129,37 @@ def drive(cmd: DriveCommand, x_robot_source: str | None = Header(default=None)):
     override.note(source, cmd.direction)
     ok = hw["motors"].drive(cmd.direction)
     return {"ok": ok, "direction": cmd.direction, "blocked": hw["motors"].blocked, "source": source}
+
+
+@app.websocket("/ws/drive")
+async def ws_drive(ws: WebSocket):
+    """Joystick drive over one open connection (lower delay than one HTTP POST per command).
+
+    The page sends {"x": -1..1, "y": -1..1} about 20 times a second while the stick is held,
+    and {"x": 0, "y": 0} when it is let go. Every message counts as a person driving (human
+    override). The Motors watchdog stops the robot if messages stop for WATCHDOG_TIMEOUT_S,
+    and the robot stops at once when the connection closes.
+    Each message is answered with {"ok", "blocked", "left", "right"}.
+    """
+    await ws.accept()
+    motors = hw["motors"]
+    try:
+        while True:
+            try:
+                msg = json.loads(await ws.receive_text())
+                x, y = float(msg.get("x", 0)), float(msg.get("y", 0))
+            except (ValueError, TypeError, AttributeError):
+                motors.stop()
+                await ws.send_json({"ok": False, "error": "send JSON like {\"x\": 0, \"y\": 0.5}"})
+                continue
+            override.note("web", "joystick")
+            ok = motors.drive_analog(x, y)
+            left, right = motors.wheel_speeds
+            await ws.send_json({"ok": ok, "blocked": motors.blocked, "left": left, "right": right})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        motors.stop()
 
 
 @app.post("/api/look")

@@ -1,0 +1,24 @@
+# Add to configuration.yaml (together with custom_sentences/en/patrol_robot.yaml).
+# Needs the scripts from scripts.yaml.
+intent_script:
+  RobotStop:
+    action:
+      - action: script.robot_stop
+    speech:
+      text: "Robot stopped."
+  RobotDrive:
+    action:
+      - action: script.robot_drive
+        data:
+          direction: "{{ direction }}"
+          seconds: 1
+    speech:
+      text: "Driving {{ direction }}."
+  RobotTurn:
+    action:
+      - action: script.robot_drive
+        data:
+          direction: "{{ turn }}"
+          seconds: 0.5
+    speech:
+      text: "Turning {{ turn }}."

@@ -1,0 +1,15 @@
+# Home Assistant MQTT bridge. Needs the web app (patrol-web.service) and MQTT_* in .env.
+[Unit]
+Description=Patrol robot Home Assistant MQTT bridge
+After=network-online.target patrol-web.service
+Wants=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/home/USER/home-patrol-robot
+ExecStart=/usr/bin/python3 -m ha.mqtt_bridge
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
