@@ -5,7 +5,8 @@
 //   motor shaft -> flange coupling (hub toward motor, flange outward)
 //   -> this adapter (flat side on the flange, 2x M3 into the flange threads)
 //   -> wheel (12 mm hex socket slides over the hex boss)
-//   -> M4 screw through the wheel centre into the M4 nut trapped under the adapter
+//   -> M3 screw through the wheel centre into the M3 nyloc nut trapped under the adapter
+//      Use M3x20 or M3x25, depending on the real wheel hub thickness (measure it: see the echo below).
 //
 // Why only 2 of the 4 flange holes by default:
 //   The flange holes sit on a 16 mm circle (r = 8). The 12 mm hex reaches r = 6 at its
@@ -49,11 +50,13 @@ m3_head_h = 3.0;
 // Material under the screw head (clamped against the flange)
 under_head = 2.0;
 
-/* [M4 wheel retention screw] */
-center_hole_d = 4.4;
-// M4 nut across flats / height (ISO 4032: 7.0 / 3.2)
-center_nut_af = 7.0;
-center_nut_h = 3.2;
+/* [M3 wheel retention screw] */
+// M3 clearance hole through the wheel centre screw path
+center_hole_d = 3.4;
+// M3 nyloc nut (DIN 985): 5.5 mm across flats, ~4 mm tall. Pocket stays hexagonal so the nut cannot turn.
+// Screw: M3x20 or M3x25, depending on the real wheel hub thickness.
+center_nut_af = 5.5;
+center_nut_h = 4.0;
 
 /* [Disc] */
 // Must cover the screw heads: >= bolt_circle_d + m3_head_d + 2*wall
@@ -79,8 +82,8 @@ assert(disc_d >= bolt_circle_d + head_pocket_d + 2, "disc_d too small for the sc
 echo(str("Adapter height: ", total_h, " mm (disc ", disc_t, " + hex ", hex_h, ")"));
 echo(str("M3 screws: length = ", under_head, " mm + flange thickness. ",
          "Check they do not touch the coupling hub/shaft (usually M3x5 or M3x6)."));
-echo(str("M4 wheel screw: length = wheel hub thickness at the centre + ",
-         total_h - nut_pocket_h, " mm + ~3 mm into the nut"));
+echo(str("M3 wheel screw: length = wheel hub thickness at the centre + ",
+         total_h - nut_pocket_h, " mm + ~4 mm through the nyloc nut (use M3x20 or M3x25)"));
 
 // ---------------------------------------------------------------- modules
 // Hex prism with flats facing +-X (so screws at 0/180 deg sit in front of a flat)
@@ -112,7 +115,7 @@ module adapter() {
             translate([0, 0, under_head]) cylinder(d = head_pocket_d, h = total_h);
         }
 
-        // M4 nut trap on the flange side (also clears the shaft tip)
+        // M3 nyloc nut trap on the flange side, hexagonal (also clears the shaft tip)
         translate([0, 0, -0.01])
             rotate([0, 0, 30]) cylinder(d = hex_circ_d(nut_pocket_af), h = nut_pocket_h + 0.01, $fn = 6);
 
