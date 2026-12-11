@@ -57,56 +57,63 @@ def best_window(audio):
     i = int(np.argmax(s))
     return s[i], w[i]
 
-pos_train, pos_test, neg = [], {}, []
+pos, pos_test, talk = {}, {}, []
 for sp in SPEAKERS:
     files = sorted((DATA / sp / "positive").glob("*.wav"))
-    for f in files[:-HOLDOUT]:
-        pos_train += windows(load(f), WAKE_T, n_shifts=3)
-    pos_test[sp] = files[-HOLDOUT:]
+    pos[sp] = [w for f in files[:-HOLDOUT] for w in windows(load(f), WAKE_T, n_shifts=3)]
+    pos_test[sp] = [best_window(load(f)) for f in files[-HOLDOUT:]]
     for f in sorted((DATA / sp / "negative").glob("*.wav")):
-        neg += windows(load(f), 0.0)[::4]   # every 4th frame of normal talking
+        talk += windows(load(f), 0.0)[::4]   # every 4th frame of normal talking
 
 piper = sorted(Path("my_custom_model/hey_claudi/positive_test").glob("*.wav"))
 piper = [p for p in piper if not p.name.startswith("real_")]
 random.shuffle(piper)
-piper_train, piper_test = piper[:400], piper[400:500]
-for f in piper_train:
-    neg += windows(load(f), WAKE_T)
-
-X = np.array(pos_train + neg, dtype=np.float32)
-y = np.array([1] * len(pos_train) + [0] * len(neg))
-print(f"training windows: {len(pos_train)} positive, {len(neg)} negative")
-scaler = StandardScaler().fit(X)
-clf = LogisticRegression(max_iter=5000, C=0.01, class_weight="balanced").fit(scaler.transform(X), y)
+piper_neg = [w for f in piper[:400] for w in windows(load(f), WAKE_T)]
+others = [best_window(load(f)) for f in piper[400:500]]
 
 
-def verify(feat):
-    z = (feat - scaler.mean_) / scaler.scale_
-    return 1 / (1 + np.exp(-(z @ clf.coef_[0] + clf.intercept_[0])))
+def fit(p, n):
+    X = np.array(p + n, dtype=np.float32)
+    y = np.array([1] * len(p) + [0] * len(n))
+    sc = StandardScaler().fit(X)
+    lr = LogisticRegression(max_iter=5000, C=0.01, class_weight="balanced").fit(sc.transform(X), y)
+    return sc, lr
 
 
-print("== held-out test (wake score of best window, verifier score)")
-res = {}
-for sp, files in pos_test.items():
-    res[sp] = [best_window(load(f)) for f in files]
-others = [best_window(load(f)) for f in piper_test]
-for t in (0.3, 0.5, 0.7):
-    line = [f"verifier t={t}:"]
-    for sp, r in res.items():
-        line.append(f"{sp} accepted {np.mean([verify(f) >= t for _, f in r]):.0%}")
-    line.append(f"other voices accepted {np.mean([verify(f) >= t for _, f in others]):.0%}")
-    print("  ".join(line))
+def score(model, feat):
+    sc, lr = model
+    z = (feat - sc.mean_) / sc.scale_
+    return 1 / (1 + np.exp(-(z @ lr.coef_[0] + lr.intercept_[0])))
 
-out = {
-    "description": "Speaker verifier for hey_claudi (household speakers). Input: the flattened 16x96 openWakeWord "
-                   "embedding window that was fed to hey_claudi.onnx at the frame where it fired (row-major, "
-                   "1536 floats). score = sigmoid(dot((x - mean) / scale, coef) + intercept); accept if score >= threshold.",
-    "input_frames": 16, "embedding_dim": 96,
-    "mean": scaler.mean_.astype(float).round(6).tolist(),
-    "scale": scaler.scale_.astype(float).round(6).tolist(),
-    "coef": clf.coef_[0].astype(float).round(6).tolist(),
-    "intercept": float(clf.intercept_[0]),
-    "threshold": 0.5,
-}
-Path("my_custom_model/hey_claudi_verifier.json").write_text(json.dumps(out))
-print("wrote my_custom_model/hey_claudi_verifier.json")
+
+def save(model, name, who):
+    sc, lr = model
+    out = {
+        "description": f"Speaker verifier for hey_claudi ({who}). Input: the flattened 16x96 openWakeWord "
+                       "embedding window that was fed to hey_claudi.onnx at the frame where it fired (row-major, "
+                       "1536 floats). score = sigmoid(dot((x - mean) / scale, coef) + intercept); accept if score >= threshold.",
+        "speaker": who, "input_frames": 16, "embedding_dim": 96,
+        "mean": sc.mean_.astype(float).round(6).tolist(),
+        "scale": sc.scale_.astype(float).round(6).tolist(),
+        "coef": lr.coef_[0].astype(float).round(6).tolist(),
+        "intercept": float(lr.intercept_[0]),
+        "threshold": 0.5,
+    }
+    Path(f"my_custom_model/{name}").write_text(json.dumps(out))
+    print("wrote", name)
+
+
+models = {"all": fit([w for sp in SPEAKERS for w in pos[sp]], talk + piper_neg)}
+for sp in SPEAKERS:   # one per person: the other speakers' wake words count as negatives
+    models[sp] = fit(pos[sp], [w for o in SPEAKERS if o != sp for w in pos[o]] + talk + piper_neg)
+
+print("== held-out test at verifier threshold 0.5 (share accepted)")
+print(f"{'verifier':10}" + "".join(f"{sp:>10}" for sp in SPEAKERS) + f"{'others':>10}")
+for name, m in models.items():
+    row = [np.mean([score(m, f) >= 0.5 for _, f in pos_test[sp]]) for sp in SPEAKERS]
+    row.append(np.mean([score(m, f) >= 0.5 for _, f in others]))
+    print(f"{name:10}" + "".join(f"{v:>10.0%}" for v in row))
+
+save(models["all"], "hey_claudi_verifier.json", "any household speaker")
+for sp in SPEAKERS:
+    save(models[sp], f"hey_claudi_verifier_{sp}.json", sp)
