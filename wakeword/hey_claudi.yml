@@ -1,0 +1,66 @@
+# openWakeWord training config for "Hey Claudi"
+# Used with openWakeWord/openwakeword/train.py inside WSL Ubuntu (~/wakeword):
+#   python openwakeword/train.py --training_config hey_claudi.yml --generate_clips
+#   python openwakeword/train.py --training_config hey_claudi.yml --augment_clips
+#   python openwakeword/train.py --training_config hey_claudi.yml --train_model
+# Output: <output_dir>/hey_claudi.onnx (Android, xyz.rementia:openwakeword) and .tflite
+# Paths are relative to ~/wakeword in WSL.
+
+model_name: hey_claudi
+
+# Piper pronounces the phrase from these spellings. All are KLAW-dee ("Claude" + "di");
+# the last two give the clear d in the middle that we use ("Klawd-di").
+target_phrase:
+  - "hey claudi"
+  - "hey clawdee"
+  - "hey claudie"
+  - "hey clawd dee"
+  - "hey claud-dee"
+
+# Similar-sounding phrases the model must NOT wake on
+custom_negative_phrases:
+  - "hey cloudy"
+  - "hey claude"
+  - "hey clara"
+  - "hey alexa"
+  - "okay"
+  - "hey buddy"
+  - "claudia"
+
+n_samples: 50000
+n_samples_val: 2000
+tts_batch_size: 50
+augmentation_batch_size: 16
+piper_sample_generator_path: "./piper-sample-generator"
+output_dir: "./my_custom_model"
+
+# Room impulse responses and background noise (downloaded during setup)
+rir_paths:
+  - "./mit_rirs"
+background_paths:
+  - "./audioset_16k/08"
+  - "./audioset_16k/09"
+  - "./audioset_16k/10"
+  - "./audioset_16k/11"
+background_paths_duplication_rate:
+  - 1
+  - 1
+  - 1
+  - 1
+
+# Precomputed negative features from the openWakeWord release data
+false_positive_validation_data_path: "./validation_set_features.npy"
+feature_data_files:
+  ACAV100M_sample: "./openwakeword_features_ACAV100M_2000_hrs_16bit.npy"
+
+augmentation_rounds: 1
+batch_n_per_class:
+  ACAV100M_sample: 1024
+  adversarial_negative: 50
+  positive: 50
+
+model_type: dnn
+layer_size: 32
+steps: 50000
+max_negative_weight: 300
+target_false_positives_per_hour: 1.0

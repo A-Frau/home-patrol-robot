@@ -11,3 +11,5 @@ latency.jpg
 CLAUDE.backup-*.md
 CLAUDE.md
 logs/
+
+wakeword/data/
