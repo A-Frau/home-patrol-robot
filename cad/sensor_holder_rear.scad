@@ -95,7 +95,7 @@ module holder() {
         pod_place() us_pod_cuts(clr, shelf_t + us_half_v[1] + 8, -1);
         for (h = rear_sensor_holes) translate([h[0], h[1], -shelf_t - 1]) {
             cylinder(d = hole_d, h = shelf_t + 2);
-            cylinder(d = (nut_af + clr) / cos(30), h = nut_trap_h + 1, $fn = 6);
+            cylinder(d = nut_af / cos(30), h = nut_trap_h + 1, $fn = 6);   // 5.5 holds the nut (tolerance test 2)
         }
     }
 }

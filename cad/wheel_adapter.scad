@@ -38,7 +38,7 @@ screw_angles = [0, 180];
 // Hex across flats (Schlüsselweite) of the wheel hub
 hex_af = 12;
 // Hex depth: measure the depth of the hex socket in the wheel, minus ~0.5 mm
-hex_h = 6;
+hex_h = 4;
 // Lead-in chamfer at the top of the hex
 hex_chamfer = 0.6;
 
@@ -72,7 +72,7 @@ head_pocket_d = m3_head_d + 0.4;
 disc_t = under_head + m3_head_h + 0.2;          // heads sit 0.2 below the disc top
 total_h = disc_t + hex_h;
 hex_af_fit = hex_af - clr;                      // male hex, slightly undersize
-nut_pocket_af = center_nut_af + clr;
+nut_pocket_af = center_nut_af;                  // no clr: tolerance test 2 showed 5.5 holds the nut
 nut_pocket_h = center_nut_h + 0.2;
 
 function hex_circ_d(af) = af / cos(30);         // across corners
